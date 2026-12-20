@@ -15,12 +15,14 @@ permissions:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    env:
+      CI: true
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -31,29 +33,50 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0" || true
+          fi
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Build web app
-        run: npm run build
+        run: npx vite build --base=./
 
-      - name: Package with Capacitor Android
+      - name: Verify web build output
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "DRIFT & WRECK" "com.driftandwreck.game" --web-dir dist
+          test -f dist/index.html
+          ls -la dist
+
+      - name: Package Android project with Capacitor 7
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          cat <<'EOF' > capacitor.config.json
+          {
+            "appId": "com.driftandwreck.game",
+            "appName": "Drift and Wreck",
+            "webDir": "dist"
+          }
+          EOF
+          rm -rf android
           npx cap add android
           npx cap sync android
+          printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
 
-      - name: Build APK
+      - name: Build debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare APK artifact
+      - name: Copy APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk drift-and-wreck.apk
 
       - name: Upload APK artifact
@@ -65,7 +88,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: DRIFT & WRECK (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }})
-          body: Automated Android APK build for DRIFT & WRECK. Download and install `drift-and-wreck.apk` on your Android device.
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}-{1}', github.run_number, github.run_attempt) }}
+          name: Drift and Wreck (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }})
+          body: Automated Android APK build for DRIFT & WRECK. Download and install `drift-and-wreck.apk` on your Android phone.
           files: drift-and-wreck.apk
+          make_latest: true
