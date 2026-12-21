@@ -12,6 +12,7 @@ const INITIAL_HUD: HudSnapshot = {
   turbo: 55,
   maxTurbo: 100,
   shieldTime: 0,
+  spawnShieldTime: 0,
   isBoosting: false,
   drifting: false,
   multiplier: 1,
@@ -283,10 +284,14 @@ export default function App() {
               </span>
             </div>
 
-            {hud.shieldTime > 0 && (
+            {(hud.spawnShieldTime > 0 || hud.shieldTime > 0) && (
               <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-[#e8c35f]">
                 <Shield className="h-3 w-3" />
-                <span>ARMOR {hud.shieldTime.toFixed(1)}s</span>
+                {hud.spawnShieldTime > 0 ? (
+                  <span>SHIELD {hud.spawnShieldTime.toFixed(1)}s</span>
+                ) : (
+                  <span>ARMOR {hud.shieldTime.toFixed(1)}s</span>
+                )}
               </div>
             )}
           </div>

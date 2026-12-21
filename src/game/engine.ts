@@ -465,32 +465,40 @@ export class DriftWreckEngine {
     this.comboDecay = 0;
 
     // 7 staggered grid spots behind the checkered finish line heading RIGHT (+X)
+    // Place the player near the BACK of the grid with a clear sightline forward so nobody rear-ends you at launch!
     const startY = RACE_CY + 640;
-    const player = this.createCar(PLAYER_LIVERY, true, RACE_CX - 92, startY - 68, 0, 1);
-    player.turbo = 60;
-    this.cars.push(player);
-
     const waveBoost = 1 + (waveNum - 1) * 0.08;
+    const botSlots = [
+      { x: RACE_CX - 86, y: startY - 96 },
+      { x: RACE_CX - 86, y: startY + 96 },
+      { x: RACE_CX - 186, y: startY - 96 },
+      { x: RACE_CX - 186, y: startY + 96 },
+      { x: RACE_CX - 286, y: startY - 96 },
+      { x: RACE_CX - 286, y: startY + 96 },
+    ];
+
     for (let i = 0; i < BOT_LIVERIES.length; i++) {
-      const slot = i + 1;
-      const col = slot % 2;
-      const row = Math.floor(slot / 2);
-      const gx = RACE_CX - 92 - row * 94;
-      const gy = startY + (col === 0 ? -68 : 68);
-      const bot = this.createCar(BOT_LIVERIES[i], false, gx, gy, 0, waveBoost);
+      const slot = botSlots[i];
+      const bot = this.createCar(BOT_LIVERIES[i], false, slot.x, slot.y, 0, waveBoost);
       bot.maxHp = 95;
       bot.hp = 95;
       bot.turbo = 30 + Math.random() * 30;
-      bot.aiLaneOffset = (col === 0 ? -1 : 1) * (40 + Math.random() * 75);
+      bot.spawnShieldTimer = 5.0;
+      bot.aiLaneOffset = (i % 2 === 0 ? -1 : 1) * (55 + Math.random() * 75);
       this.cars.push(bot);
     }
+
+    const player = this.createCar(PLAYER_LIVERY, true, RACE_CX - 392, startY, 0, 1);
+    player.turbo = 60;
+    player.spawnShieldTimer = 5.0;
+    this.cars.push(player);
 
     // Place 3 inviting power-ups around the wide runway
     this.spawnPowerUp('nitro', RACE_CX + 620, startY - 35);
     this.spawnPowerUp('bumper', RACE_CX + 1390, RACE_CY - 80);
     this.spawnPowerUp('repair', RACE_CX - 400, RACE_CY - 640);
 
-    this.camX = player.x + 120;
+    this.camX = player.x + 160;
     this.camY = player.y;
   }
 
@@ -515,6 +523,7 @@ export class DriftWreckEngine {
     const player = this.createCar(PLAYER_LIVERY, true, CENTER_X, CENTER_Y + 285, -Math.PI / 2, 1);
     player.hp = playerHp;
     player.turbo = 55;
+    player.spawnShieldTimer = 5.0;
     this.cars.push(player);
 
     const spawnSpots = [
@@ -533,6 +542,7 @@ export class DriftWreckEngine {
       bot.maxHp = Math.round(92 + (waveNum - 1) * 16);
       bot.hp = bot.maxHp;
       bot.turbo = 25 + Math.random() * 35;
+      bot.spawnShieldTimer = 5.0;
       this.cars.push(bot);
     }
 
@@ -577,6 +587,7 @@ export class DriftWreckEngine {
       boostTimer: 0,
       boostCooldown: 0,
       shieldTimer: 0,
+      spawnShieldTimer: 0,
       hitFlash: 0,
       spinTimer: 0,
       braking: false,
@@ -1158,8 +1169,13 @@ export class DriftWreckEngine {
   }
 
   private updatePlayerControls(car: Car, dt: number): void {
+    const prevSpawnShield = car.spawnShieldTimer;
     car.hitFlash = Math.max(0, car.hitFlash - dt * 4.5);
     car.shieldTimer = Math.max(0, car.shieldTimer - dt);
+    car.spawnShieldTimer = Math.max(0, car.spawnShieldTimer - dt);
+    if (prevSpawnShield > 0 && car.spawnShieldTimer === 0 && this.phase === 'playing') {
+      this.addPopup('SHIELDS OFF!', 'KO LIVE', car.x, car.y - 36, '#F2C14E', 1.15);
+    }
     car.spinTimer = Math.max(0, car.spinTimer - dt);
     car.boostCooldown = Math.max(0, car.boostCooldown - dt);
 
@@ -1199,6 +1215,7 @@ export class DriftWreckEngine {
   private updateRaceAIControls(car: Car, dt: number): void {
     car.hitFlash = Math.max(0, car.hitFlash - dt * 4.5);
     car.shieldTimer = Math.max(0, car.shieldTimer - dt);
+    car.spawnShieldTimer = Math.max(0, car.spawnShieldTimer - dt);
     car.spinTimer = Math.max(0, car.spinTimer - dt);
     car.boostCooldown = Math.max(0, car.boostCooldown - dt);
     car.aiDodgeTimer = Math.max(0, car.aiDodgeTimer - dt);
@@ -1342,6 +1359,7 @@ export class DriftWreckEngine {
   private updateDerbyAIControls(car: Car, dt: number): void {
     car.hitFlash = Math.max(0, car.hitFlash - dt * 4.5);
     car.shieldTimer = Math.max(0, car.shieldTimer - dt);
+    car.spawnShieldTimer = Math.max(0, car.spawnShieldTimer - dt);
     car.spinTimer = Math.max(0, car.spinTimer - dt);
     car.boostCooldown = Math.max(0, car.boostCooldown - dt);
     car.aiDodgeTimer = Math.max(0, car.aiDodgeTimer - dt);
@@ -1891,7 +1909,7 @@ export class DriftWreckEngine {
             this.hitStopTimer = Math.max(this.hitStopTimer, 0.016);
           }
 
-          if (a.isPlayer && dmgToB >= 8) {
+          if (a.isPlayer && b.spawnShieldTimer <= 0 && dmgToB >= 8) {
             this.damageDealt += Math.round(dmgToB);
             this.comboDecay = 1;
             const mult = Math.max(1, this.multiplier);
@@ -1900,7 +1918,7 @@ export class DriftWreckEngine {
             if (labelB && b.alive) {
               this.addPopup(labelB, `+${Math.round(dmgToB * 7 * mult)}`, hitX, hitY - 26, aIsRamming ? '#FFA63D' : '#F4E7CF', isHeavy ? 1.16 : 1.0);
             }
-          } else if (b.isPlayer && dmgToA >= 8) {
+          } else if (b.isPlayer && a.spawnShieldTimer <= 0 && dmgToA >= 8) {
             this.damageDealt += Math.round(dmgToA);
             this.comboDecay = 1;
             const mult = Math.max(1, this.multiplier);
@@ -1921,7 +1939,8 @@ export class DriftWreckEngine {
   }
 
   private applyDamage(target: Car, amount: number, attacker: Car | null, reason?: string): void {
-    if (!target.alive || amount <= 0) return;
+    // 5-second start shield protects every car from damage and KOs!
+    if (!target.alive || amount <= 0 || target.spawnShieldTimer > 0) return;
     target.hp = Math.max(0, target.hp - amount);
     target.hitFlash = 1;
     if (attacker) target.lastAttackerId = attacker.id;
@@ -2513,13 +2532,28 @@ export class DriftWreckEngine {
     ctx.fill();
     ctx.restore();
 
-    if (car.alive && car.shieldTimer > 0) {
-      const pulse = car.shieldTimer < 2.5 ? 0.4 + Math.abs(Math.sin(this.elapsedTime * 14)) * 0.5 : 0.78;
-      ctx.strokeStyle = `rgba(224, 178, 72, ${pulse})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, hl + 9, hw + 9, 0, 0, Math.PI * 2);
-      ctx.stroke();
+    if (car.alive && (car.shieldTimer > 0 || car.spawnShieldTimer > 0)) {
+      const hasSpawn = car.spawnShieldTimer > 0;
+      const timer = hasSpawn ? car.spawnShieldTimer : car.shieldTimer;
+      const pulse = timer < 1.8 ? 0.35 + Math.abs(Math.sin(this.elapsedTime * 16)) * 0.55 : 0.82;
+      ctx.save();
+      if (hasSpawn) {
+        ctx.strokeStyle = `rgba(232, 224, 200, ${pulse * 0.88})`;
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, hl + 11, hw + 11, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (car.shieldTimer > 0) {
+        ctx.strokeStyle = `rgba(224, 178, 72, ${pulse})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, hl + 8, hw + 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     const drawWheel = (wx: number, wy: number, angle: number) => {
@@ -2849,6 +2883,7 @@ export class DriftWreckEngine {
       turbo: player ? Math.round(player.turbo) : 0,
       maxTurbo: player ? player.maxTurbo : 100,
       shieldTime: player ? Math.max(0, player.shieldTimer) : 0,
+      spawnShieldTime: player ? Math.max(0, player.spawnShieldTimer) : 0,
       isBoosting: Boolean(player && player.isBoosting),
       drifting: Boolean(player && player.drifting),
       multiplier: this.multiplier,

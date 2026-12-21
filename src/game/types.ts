@@ -22,6 +22,7 @@ export interface HudSnapshot {
   turbo: number;
   maxTurbo: number;
   shieldTime: number;
+  spawnShieldTime: number;
   isBoosting: boolean;
   drifting: boolean;
   multiplier: number;
@@ -85,6 +86,7 @@ export interface Car {
   boostTimer: number;
   boostCooldown: number;
   shieldTimer: number;
+  spawnShieldTimer: number;
   hitFlash: number;
   spinTimer: number;
   braking: boolean;
