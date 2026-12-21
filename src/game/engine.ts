@@ -8,10 +8,32 @@ import {
   WORLD_H,
   WORLD_W,
 } from './arena';
+import {
+  buildRaceBackground,
+  createRaceProps,
+  getRaceProgress,
+  INNER_HH,
+  INNER_HW,
+  INNER_R,
+  OUTER_HH,
+  OUTER_HW,
+  OUTER_R,
+  RACE_CX,
+  RACE_CY,
+  RACE_WAYPOINTS,
+  RACE_WORLD_H,
+  RACE_WORLD_W,
+  raceInnerWallInfo,
+  raceOuterWallInfo,
+  randomPointOnRaceTrack,
+  TOTAL_LAPS,
+  TRACK_WIDTH,
+} from './raceTrack';
 import { SoundEngine } from './audio';
 import {
   Car,
   CarLivery,
+  GameMode,
   GamePhase,
   HayBale,
   HudSnapshot,
@@ -23,7 +45,12 @@ import {
   TireStack,
 } from './types';
 
-const HIGH_SCORE_KEY = 'drift_wreck_high_score';
+const HIGH_SCORE_DERBY_KEY = 'drift_wreck_high_score';
+const HIGH_SCORE_RACE_KEY = 'drift_wreck_race_high_score';
+
+// Toned-down, crisp screen shake limits (never jarring)
+const MAX_SHAKE = 5.2;
+const SHAKE_DECAY = 28;
 
 const PLAYER_LIVERY: CarLivery = {
   id: 'player',
@@ -135,12 +162,14 @@ function dist(ax: number, ay: number, bx: number, by: number): number {
 export class DriftWreckEngine {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private bgCanvas: HTMLCanvasElement;
+  private derbyBgCanvas: HTMLCanvasElement;
+  private raceBgCanvas: HTMLCanvasElement | null = null;
   private skidCanvas: HTMLCanvasElement;
   private skidCtx: CanvasRenderingContext2D;
   public sound: SoundEngine;
 
   private phase: GamePhase = 'title';
+  private mode: GameMode = 'derby';
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private hudEmitAcc = 0;
@@ -179,18 +208,21 @@ export class DriftWreckEngine {
 
   private wave = 1;
   private score = 0;
-  private highScore = 0;
+  private highScoreDerby = 0;
+  private highScoreRace = 0;
   private isNewBest = false;
   private kills = 0;
   private maxCombo = 1;
   private damageDealt = 0;
   private multiplier = 1;
-  private comboProgress = 0; // builds toward next multiplier while drifting
-  private comboDecay = 0; // 0..1 remaining time before dropping multiplier
+  private comboProgress = 0;
+  private comboDecay = 0;
   private elapsedTime = 0;
+  private raceTime = 0;
   private driftPopupCooldown = 0;
   private finishDelay = 0;
   private pendingPhase: GamePhase | null = null;
+  private finishReason: HudSnapshot['finishReason'] = null;
   private demoRespawnTimer = 0;
 
   constructor(canvas: HTMLCanvasElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
@@ -203,21 +235,51 @@ export class DriftWreckEngine {
     this.onHudUpdate = onHudUpdate;
     this.sound = new SoundEngine();
 
-    this.bgCanvas = buildArenaBackground();
+    this.derbyBgCanvas = buildArenaBackground();
     this.skidCanvas = document.createElement('canvas');
     this.skidCanvas.width = WORLD_W;
     this.skidCanvas.height = WORLD_H;
     this.skidCtx = this.skidCanvas.getContext('2d')!;
 
     try {
-      const saved = parseInt(localStorage.getItem(HIGH_SCORE_KEY) || '0', 10);
-      if (Number.isFinite(saved) && saved > 0) this.highScore = saved;
+      const d = parseInt(localStorage.getItem(HIGH_SCORE_DERBY_KEY) || '0', 10);
+      if (Number.isFinite(d) && d > 0) this.highScoreDerby = d;
+      const r = parseInt(localStorage.getItem(HIGH_SCORE_RACE_KEY) || '0', 10);
+      if (Number.isFinite(r) && r > 0) this.highScoreRace = r;
     } catch {
       // ignore storage errors
     }
 
     this.resize();
-    this.setupDemoBattle();
+    this.setupDemoBattle('derby');
+  }
+
+  private getActiveWorld(): { w: number; h: number; cx: number; cy: number; bg: HTMLCanvasElement } {
+    if (this.mode === 'race') {
+      if (!this.raceBgCanvas) {
+        this.raceBgCanvas = buildRaceBackground();
+      }
+      return { w: RACE_WORLD_W, h: RACE_WORLD_H, cx: RACE_CX, cy: RACE_CY, bg: this.raceBgCanvas };
+    }
+    return { w: WORLD_W, h: WORLD_H, cx: CENTER_X, cy: CENTER_Y, bg: this.derbyBgCanvas };
+  }
+
+  private ensureSkidCanvasSize(): void {
+    const world = this.getActiveWorld();
+    if (this.skidCanvas.width !== world.w || this.skidCanvas.height !== world.h) {
+      this.skidCanvas.width = world.w;
+      this.skidCanvas.height = world.h;
+    } else {
+      this.skidCtx.clearRect(0, 0, world.w, world.h);
+    }
+  }
+
+  private getActiveHighScore(): number {
+    return this.mode === 'race' ? this.highScoreRace : this.highScoreDerby;
+  }
+
+  private addShake(amount: number): void {
+    this.shakeMag = Math.min(MAX_SHAKE, Math.max(this.shakeMag, amount));
   }
 
   public startLoop(): void {
@@ -258,11 +320,20 @@ export class DriftWreckEngine {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(this.viewW * this.dpr);
     this.canvas.height = Math.round(this.viewH * this.dpr);
-    this.isTouchLayout = this.viewW <= 900 || window.matchMedia('(pointer: coarse)').matches;
+    this.isTouchLayout = this.viewW <= 920 || window.matchMedia('(pointer: coarse)').matches;
   }
 
   public setTouchLayout(enabled: boolean): void {
     this.isTouchLayout = enabled;
+  }
+
+  public setMode(mode: GameMode): void {
+    if (this.mode === mode && this.phase === 'title') return;
+    this.mode = mode;
+    if (this.phase === 'title') {
+      this.setupDemoBattle(mode);
+    }
+    this.emitHud();
   }
 
   public setInput(partial: Partial<InputState>): void {
@@ -283,10 +354,12 @@ export class DriftWreckEngine {
     return muted;
   }
 
-  public startNewGame(): void {
+  public startNewGame(forcedMode?: GameMode): void {
     this.sound.unlock();
+    if (forcedMode) this.mode = forcedMode;
     this.wave = 1;
     this.score = 0;
+    this.raceTime = 0;
     this.isNewBest = false;
     this.kills = 0;
     this.maxCombo = 1;
@@ -296,64 +369,137 @@ export class DriftWreckEngine {
     this.comboDecay = 0;
     this.finishDelay = 0;
     this.pendingPhase = null;
+    this.finishReason = null;
+    this.shakeMag = 0;
     this.phase = 'playing';
-    this.clearSkids();
-    this.spawnWave(1, true);
-    this.addPopup('WRECK EM!', 'WAVE 1', CENTER_X, CENTER_Y - 30, '#F5EFE2', 1.25);
+    this.ensureSkidCanvasSize();
+
+    if (this.mode === 'race') {
+      this.spawnRace(1);
+      this.addPopup('RACE ON!', '3 LAPS · SLAM FOR KO', RACE_CX + 120, RACE_CY + 640 - 45, '#F5EFE2', 1.25);
+    } else {
+      this.spawnDerbyWave(1, true);
+      this.addPopup('WRECK EM!', 'WAVE 1', CENTER_X, CENTER_Y - 30, '#F5EFE2', 1.25);
+    }
     this.emitHud();
   }
 
   public startNextWave(): void {
     this.sound.unlock();
+    if (this.mode === 'race') {
+      this.startNewGame('race');
+      return;
+    }
     const prevPlayer = this.getPlayer();
     const carryHp = prevPlayer ? Math.min(100, Math.max(60, prevPlayer.hp + 35)) : 100;
     this.wave += 1;
     this.finishDelay = 0;
     this.pendingPhase = null;
+    this.finishReason = null;
     this.phase = 'playing';
-    this.spawnWave(this.wave, false, carryHp);
+    this.spawnDerbyWave(this.wave, false, carryHp);
     this.addPopup(`WAVE ${this.wave}`, 'TOUGHER RIVALS', CENTER_X, CENTER_Y - 30, '#F2C14E', 1.25);
     this.emitHud();
   }
 
-  private clearSkids(): void {
-    this.skidCtx.clearRect(0, 0, WORLD_W, WORLD_H);
+  private setupDemoBattle(mode: GameMode): void {
+    this.mode = mode;
+    this.phase = 'title';
+    this.ensureSkidCanvasSize();
+    this.powerUps = [];
+    this.particles = [];
+    this.popups = [];
+    this.cars = [];
+    this.shakeMag = 0;
+    this.demoRespawnTimer = 0;
+
+    if (mode === 'race') {
+      const props = createRaceProps();
+      this.tireStacks = props.tireStacks;
+      this.hayBales = props.hayBales;
+      for (let i = 0; i < BOT_LIVERIES.length; i++) {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const gx = RACE_CX - 110 - row * 94;
+        const gy = RACE_CY + 640 + (col === 0 ? -68 : 68);
+        const bot = this.createCar(BOT_LIVERIES[i], false, gx, gy, 0, 1);
+        bot.turbo = 45 + Math.random() * 40;
+        bot.aiLaneOffset = (Math.random() - 0.5) * 180;
+        this.cars.push(bot);
+      }
+      this.spawnPowerUp('nitro');
+      this.spawnPowerUp('repair');
+      this.camX = RACE_CX - 120;
+      this.camY = RACE_CY + 640;
+    } else {
+      const props = createArenaProps();
+      this.tireStacks = props.tireStacks;
+      this.hayBales = props.hayBales;
+      for (let i = 0; i < BOT_LIVERIES.length; i++) {
+        const ang = (i / BOT_LIVERIES.length) * Math.PI * 2;
+        const sx = CENTER_X + Math.cos(ang) * 340;
+        const sy = CENTER_Y + Math.sin(ang) * 210;
+        const car = this.createCar(BOT_LIVERIES[i], false, sx, sy, ang + Math.PI + 0.35, 1);
+        car.turbo = 45 + Math.random() * 40;
+        this.cars.push(car);
+      }
+      this.spawnPowerUp('repair');
+      this.spawnPowerUp('nitro');
+      this.camX = CENTER_X;
+      this.camY = CENTER_Y;
+    }
   }
 
-  private setupDemoBattle(): void {
-    this.phase = 'title';
-    this.clearSkids();
-    const props = createArenaProps();
+  private spawnRace(waveNum: number): void {
+    const props = createRaceProps();
     this.tireStacks = props.tireStacks;
     this.hayBales = props.hayBales;
     this.powerUps = [];
     this.particles = [];
     this.popups = [];
     this.cars = [];
+    this.powerUpSpawnTimer = 5.5;
+    this.boostPressedEdge = false;
+    this.multiplier = 1;
+    this.comboProgress = 0;
+    this.comboDecay = 0;
 
-    // Spawn all 6 bots for lively background demo derby!
+    // 7 staggered grid spots behind the checkered finish line heading RIGHT (+X)
+    const startY = RACE_CY + 640;
+    const player = this.createCar(PLAYER_LIVERY, true, RACE_CX - 92, startY - 68, 0, 1);
+    player.turbo = 60;
+    this.cars.push(player);
+
+    const waveBoost = 1 + (waveNum - 1) * 0.08;
     for (let i = 0; i < BOT_LIVERIES.length; i++) {
-      const ang = (i / BOT_LIVERIES.length) * Math.PI * 2;
-      const sx = CENTER_X + Math.cos(ang) * 340;
-      const sy = CENTER_Y + Math.sin(ang) * 210;
-      const car = this.createCar(BOT_LIVERIES[i], false, sx, sy, ang + Math.PI + 0.35, 1);
-      car.turbo = 45 + Math.random() * 40;
-      this.cars.push(car);
+      const slot = i + 1;
+      const col = slot % 2;
+      const row = Math.floor(slot / 2);
+      const gx = RACE_CX - 92 - row * 94;
+      const gy = startY + (col === 0 ? -68 : 68);
+      const bot = this.createCar(BOT_LIVERIES[i], false, gx, gy, 0, waveBoost);
+      bot.maxHp = 95;
+      bot.hp = 95;
+      bot.turbo = 30 + Math.random() * 30;
+      bot.aiLaneOffset = (col === 0 ? -1 : 1) * (40 + Math.random() * 75);
+      this.cars.push(bot);
     }
-    this.spawnPowerUp('repair');
-    this.spawnPowerUp('nitro');
-    this.camX = CENTER_X;
-    this.camY = CENTER_Y;
-    this.demoRespawnTimer = 0;
+
+    // Place 3 inviting power-ups around the wide runway
+    this.spawnPowerUp('nitro', RACE_CX + 620, startY - 35);
+    this.spawnPowerUp('bumper', RACE_CX + 1390, RACE_CY - 80);
+    this.spawnPowerUp('repair', RACE_CX - 400, RACE_CY - 640);
+
+    this.camX = player.x + 120;
+    this.camY = player.y;
   }
 
-  private spawnWave(waveNum: number, resetProps: boolean, playerHp = 100): void {
+  private spawnDerbyWave(waveNum: number, resetProps: boolean, playerHp = 100): void {
     if (resetProps) {
       const props = createArenaProps();
       this.tireStacks = props.tireStacks;
       this.hayBales = props.hayBales;
     } else {
-      // Gently clear only old wrecks & refresh hay bales a little between waves
       this.hayBales = createArenaProps().hayBales;
     }
     this.powerUps = [];
@@ -366,13 +512,11 @@ export class DriftWreckEngine {
     this.comboProgress = 0;
     this.comboDecay = 0;
 
-    // Player starts south center facing north-east into the derby pit
     const player = this.createCar(PLAYER_LIVERY, true, CENTER_X, CENTER_Y + 285, -Math.PI / 2, 1);
     player.hp = playerHp;
-    player.turbo = 55; // give player a ready turbo punch right away!
+    player.turbo = 55;
     this.cars.push(player);
 
-    // 6 aggressive rival cars arranged around the oval rim
     const spawnSpots = [
       { x: CENTER_X - 490, y: CENTER_Y - 190, a: 0.38 },
       { x: CENTER_X - 180, y: CENTER_Y - 300, a: 1.25 },
@@ -392,7 +536,6 @@ export class DriftWreckEngine {
       this.cars.push(bot);
     }
 
-    // Drop two inviting initial arena power-ups
     this.spawnPowerUp('nitro', CENTER_X, CENTER_Y - 8);
     this.spawnPowerUp('bumper', CENTER_X - 415, CENTER_Y - 22);
 
@@ -462,6 +605,13 @@ export class DriftWreckEngine {
           : 0.72 + Math.random() * 0.2,
       aiDriftBias: livery.style === 'drifter' ? 1.35 : livery.style === 'flanker' ? 1.15 : 0.9,
       waveBoost,
+      lap: 1,
+      trackProgress: 0.95,
+      passedHalfway: false,
+      finishedRace: false,
+      raceFinishTime: 0,
+      aiLaneOffset: (Math.random() - 0.5) * 180,
+      aiLaneTimer: 1.5 + Math.random() * 2.5,
       wreckAngle: angle,
       wreckFireTime: 0,
       dentSeed: Math.random() * 100,
@@ -476,18 +626,38 @@ export class DriftWreckEngine {
     return this.cars.filter((c) => !c.isPlayer && c.alive);
   }
 
+  private getRaceStandings(): Car[] {
+    return [...this.cars].sort((a, b) => {
+      if (a.finishedRace && b.finishedRace) return a.raceFinishTime - b.raceFinishTime;
+      if (a.finishedRace) return -1;
+      if (b.finishedRace) return 1;
+      if (a.alive && !b.alive) return -1;
+      if (!a.alive && b.alive) return 1;
+      // Normalize start-grid behind line (progress > 0.85 before passing halfway counts as lap 0.x!)
+      const scoreA = (a.lap === 1 && !a.passedHalfway && a.trackProgress > 0.7 ? 0 : a.lap) + (a.trackProgress > 0.7 && a.lap === 1 && !a.passedHalfway ? a.trackProgress - 1 : a.trackProgress);
+      const scoreB = (b.lap === 1 && !b.passedHalfway && b.trackProgress > 0.7 ? 0 : b.lap) + (b.trackProgress > 0.7 && b.lap === 1 && !b.passedHalfway ? b.trackProgress - 1 : b.trackProgress);
+      return scoreB - scoreA;
+    });
+  }
+
+  private getPlayerPosition(): number {
+    const standings = this.getRaceStandings();
+    const idx = standings.findIndex((c) => c.isPlayer);
+    return idx >= 0 ? idx + 1 : standings.length;
+  }
+
   private spawnPowerUp(forcedType?: PowerUpType, fx?: number, fy?: number): void {
     const types: PowerUpType[] = ['repair', 'bumper', 'nitro'];
     const type = forcedType ?? types[Math.floor(Math.random() * types.length)];
-    let px = fx ?? CENTER_X;
-    let py = fy ?? CENTER_Y;
+    let px = fx ?? (this.mode === 'race' ? RACE_CX : CENTER_X);
+    let py = fy ?? (this.mode === 'race' ? RACE_CY + 640 : CENTER_Y);
 
     if (fx === undefined || fy === undefined) {
       for (let attempt = 0; attempt < 25; attempt++) {
-        const pt = randomPointInArena(105);
+        const pt = this.mode === 'race' ? randomPointOnRaceTrack(80) : randomPointInArena(105);
         const nearTire = this.tireStacks.some((t) => dist(pt.x, pt.y, t.x, t.y) < t.radius + 44);
-        const nearCar = this.cars.some((c) => c.alive && dist(pt.x, pt.y, c.x, c.y) < 100);
-        const nearOther = this.powerUps.some((p) => dist(pt.x, pt.y, p.x, p.y) < 120);
+        const nearCar = this.cars.some((c) => c.alive && dist(pt.x, pt.y, c.x, c.y) < 120);
+        const nearOther = this.powerUps.some((p) => dist(pt.x, pt.y, p.x, p.y) < 140);
         if (!nearTire && !nearCar && !nearOther) {
           px = pt.x;
           py = pt.y;
@@ -503,7 +673,7 @@ export class DriftWreckEngine {
       y: py,
       radius: 19,
       age: 0,
-      maxAge: 24,
+      maxAge: 26,
       bobOffset: Math.random() * Math.PI * 2,
     });
   }
@@ -511,11 +681,21 @@ export class DriftWreckEngine {
   private addScore(points: number): void {
     if (this.phase !== 'playing') return;
     this.score += Math.round(points);
-    if (this.score > this.highScore) {
-      this.highScore = this.score;
+    if (this.mode === 'race') {
+      if (this.score > this.highScoreRace) {
+        this.highScoreRace = this.score;
+        this.isNewBest = true;
+        try {
+          localStorage.setItem(HIGH_SCORE_RACE_KEY, String(this.highScoreRace));
+        } catch {
+          // ignore
+        }
+      }
+    } else if (this.score > this.highScoreDerby) {
+      this.highScoreDerby = this.score;
       this.isNewBest = true;
       try {
-        localStorage.setItem(HIGH_SCORE_KEY, String(this.highScore));
+        localStorage.setItem(HIGH_SCORE_DERBY_KEY, String(this.highScoreDerby));
       } catch {
         // ignore
       }
@@ -530,16 +710,13 @@ export class DriftWreckEngine {
     color: string,
     scale = 1
   ): void {
-    // Keep popups readable by limiting overlap slightly
-    if (this.popups.length > 14) {
-      this.popups.shift();
-    }
+    if (this.popups.length > 14) this.popups.shift();
     this.popups.push({
       text,
       subtext,
       x,
       y,
-      vy: -56,
+      vy: -54,
       life: 0,
       maxLife: 1.05,
       color,
@@ -548,9 +725,7 @@ export class DriftWreckEngine {
   }
 
   private spawnParticle(p: Particle): void {
-    if (this.particles.length >= 420) {
-      this.particles.shift();
-    }
+    if (this.particles.length >= 420) this.particles.shift();
     this.particles.push(p);
   }
 
@@ -562,9 +737,9 @@ export class DriftWreckEngine {
       vx,
       vy,
       size,
-      grow: 24 + Math.random() * 14,
+      grow: 22 + Math.random() * 14,
       life: 0,
-      maxLife: 0.45 + Math.random() * 0.35,
+      maxLife: 0.42 + Math.random() * 0.32,
       color: Math.random() > 0.4 ? '#C9A97E' : '#B58F62',
       alpha,
       rot: Math.random() * Math.PI * 2,
@@ -581,11 +756,11 @@ export class DriftWreckEngine {
       vx,
       vy,
       size: 7 + intensity * 6 + Math.random() * 4,
-      grow: 26 + intensity * 16,
+      grow: 24 + intensity * 14,
       life: 0,
-      maxLife: 0.5 + Math.random() * 0.35,
+      maxLife: 0.48 + Math.random() * 0.3,
       color: Math.random() > 0.35 ? '#E2DDD3' : '#C8C1B4',
-      alpha: 0.28 + intensity * 0.22,
+      alpha: 0.26 + intensity * 0.2,
       rot: Math.random() * Math.PI * 2,
       vRot: (Math.random() - 0.5) * 2,
       drag: 1.9,
@@ -598,20 +773,20 @@ export class DriftWreckEngine {
       x: x + (Math.random() - 0.5) * 8,
       y: y + (Math.random() - 0.5) * 8,
       vx: (Math.random() - 0.5) * 26 - 18,
-      vy: -24 - Math.random() * 28,
+      vy: -24 - Math.random() * 26,
       size: dark ? 8 + Math.random() * 5 : 6 + Math.random() * 4,
       grow: dark ? 22 : 16,
       life: 0,
-      maxLife: dark ? 0.85 + Math.random() * 0.4 : 0.65 + Math.random() * 0.3,
+      maxLife: dark ? 0.8 + Math.random() * 0.35 : 0.6 + Math.random() * 0.25,
       color: dark ? '#2B2622' : '#5E5851',
-      alpha: dark ? 0.56 : 0.34,
+      alpha: dark ? 0.54 : 0.32,
       rot: Math.random() * Math.PI * 2,
       vRot: (Math.random() - 0.5) * 1.6,
       drag: 0.8,
     });
   }
 
-  private spawnSparks(x: number, y: number, nx: number, ny: number, count: number, speed = 260): void {
+  private spawnSparks(x: number, y: number, nx: number, ny: number, count: number, speed = 250): void {
     const baseAngle = Math.atan2(ny, nx);
     for (let i = 0; i < count; i++) {
       const a = baseAngle + (Math.random() - 0.5) * 1.9;
@@ -625,7 +800,7 @@ export class DriftWreckEngine {
         size: 2.2 + Math.random() * 2.2,
         grow: 0,
         life: 0,
-        maxLife: 0.18 + Math.random() * 0.24,
+        maxLife: 0.18 + Math.random() * 0.22,
         color: Math.random() > 0.35 ? '#FFB13D' : '#FFF1B8',
         color2: '#D9531E',
         alpha: 1,
@@ -640,20 +815,18 @@ export class DriftWreckEngine {
     const x = car.x;
     const y = car.y;
 
-    // Permanent scorch crater on skid canvas
     const sc = this.skidCtx;
     sc.save();
-    const grad = sc.createRadialGradient(x, y, 4, x, y, 66);
-    grad.addColorStop(0, 'rgba(20, 14, 10, 0.86)');
-    grad.addColorStop(0.5, 'rgba(42, 28, 18, 0.58)');
+    const grad = sc.createRadialGradient(x, y, 4, x, y, 64);
+    grad.addColorStop(0, 'rgba(20, 14, 10, 0.85)');
+    grad.addColorStop(0.5, 'rgba(42, 28, 18, 0.55)');
     grad.addColorStop(1, 'rgba(60, 42, 26, 0)');
     sc.fillStyle = grad;
     sc.beginPath();
-    sc.arc(x, y, 66, 0, Math.PI * 2);
+    sc.arc(x, y, 64, 0, Math.PI * 2);
     sc.fill();
     sc.restore();
 
-    // Shockwave dust ring
     this.spawnParticle({
       kind: 'ring',
       x,
@@ -661,30 +834,29 @@ export class DriftWreckEngine {
       vx: 0,
       vy: 0,
       size: 16,
-      grow: 290,
+      grow: 270,
       life: 0,
-      maxLife: 0.48,
+      maxLife: 0.44,
       color: '#D5B285',
-      alpha: 0.65,
+      alpha: 0.62,
       rot: 0,
       vRot: 0,
       drag: 0,
     });
 
-    // Fireball blooms
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 22; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 25 + Math.random() * 175;
+      const sp = 25 + Math.random() * 170;
       this.spawnParticle({
         kind: 'fire',
         x: x + Math.cos(a) * 10,
         y: y + Math.sin(a) * 10,
         vx: Math.cos(a) * sp,
         vy: Math.sin(a) * sp,
-        size: 14 + Math.random() * 18,
-        grow: 26,
+        size: 13 + Math.random() * 16,
+        grow: 24,
         life: 0,
-        maxLife: 0.35 + Math.random() * 0.42,
+        maxLife: 0.34 + Math.random() * 0.38,
         color: i % 3 === 0 ? '#FFE27A' : i % 2 === 0 ? '#F2741F' : '#B82E18',
         alpha: 0.95,
         rot: Math.random() * Math.PI * 2,
@@ -693,32 +865,30 @@ export class DriftWreckEngine {
       });
     }
 
-    // Thick billowing black smoke
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 16; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 20 + Math.random() * 120;
+      const sp = 20 + Math.random() * 115;
       this.spawnParticle({
         kind: 'darkSmoke',
         x,
         y,
         vx: Math.cos(a) * sp,
         vy: Math.sin(a) * sp - 20,
-        size: 16 + Math.random() * 18,
-        grow: 32,
+        size: 15 + Math.random() * 16,
+        grow: 30,
         life: 0,
-        maxLife: 1.0 + Math.random() * 0.7,
+        maxLife: 0.95 + Math.random() * 0.65,
         color: i % 2 === 0 ? '#24201D' : '#403934',
-        alpha: 0.72,
+        alpha: 0.7,
         rot: Math.random() * Math.PI * 2,
         vRot: (Math.random() - 0.5) * 1.4,
         drag: 1.4,
       });
     }
 
-    // Flying painted metal panels & spinning rubber tires
     for (let i = 0; i < 14; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 140 + Math.random() * 290;
+      const sp = 135 + Math.random() * 280;
       const isTire = i < 2;
       this.spawnParticle({
         kind: isTire ? 'tire' : 'debris',
@@ -729,7 +899,7 @@ export class DriftWreckEngine {
         size: isTire ? 9 : 5 + Math.random() * 6,
         grow: 0,
         life: 0,
-        maxLife: 0.75 + Math.random() * 0.65,
+        maxLife: 0.72 + Math.random() * 0.6,
         color: isTire ? '#1E1D1B' : i % 3 === 0 ? '#3A3531' : car.livery.body,
         alpha: 1,
         rot: Math.random() * Math.PI * 2,
@@ -738,16 +908,17 @@ export class DriftWreckEngine {
       });
     }
 
-    this.spawnSparks(x, y, 0, -1, 32, 340);
-    this.shakeMag = Math.max(this.shakeMag, 19);
-    this.hitStopTimer = 0.055;
+    this.spawnSparks(x, y, 0, -1, 28, 320);
+    // Gentle, punchy explosion shake instead of violent screen tremor
+    this.addShake(4.8);
+    this.hitStopTimer = 0.025;
     this.sound.playExplosion();
   }
 
   private spawnStrawBurst(x: number, y: number, count: number): void {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const sp = 55 + Math.random() * 145;
+      const sp = 55 + Math.random() * 140;
       this.spawnParticle({
         kind: 'straw',
         x,
@@ -757,7 +928,7 @@ export class DriftWreckEngine {
         size: 6 + Math.random() * 6,
         grow: 0,
         life: 0,
-        maxLife: 0.6 + Math.random() * 0.55,
+        maxLife: 0.58 + Math.random() * 0.5,
         color: Math.random() > 0.35 ? '#DFB95C' : '#B89239',
         alpha: 0.95,
         rot: Math.random() * Math.PI * 2,
@@ -769,16 +940,18 @@ export class DriftWreckEngine {
 
   private update(dt: number): void {
     this.elapsedTime += dt;
+    if (this.phase === 'playing' && this.mode === 'race' && !this.pendingPhase) {
+      this.raceTime += dt;
+    }
 
     if (this.hitStopTimer > 0) {
       this.hitStopTimer -= dt;
-      this.shakeMag = Math.max(0, this.shakeMag - dt * 28);
+      this.shakeMag = Math.max(0, this.shakeMag - dt * SHAKE_DECAY);
       return;
     }
 
     this.driftPopupCooldown = Math.max(0, this.driftPopupCooldown - dt);
 
-    // Handle delayed victory/gameover transition so explosion finishes cinematically
     if (this.pendingPhase) {
       this.finishDelay -= dt;
       if (this.finishDelay <= 0) {
@@ -788,45 +961,42 @@ export class DriftWreckEngine {
       }
     }
 
-    // Spawn power-ups periodically
+    // Power-up spawning
     const aliveCount = this.cars.filter((c) => c.alive).length;
     if (aliveCount > 1 && this.phase !== 'gameover') {
+      const maxPowerUps = this.mode === 'race' ? 4 : 3;
       this.powerUpSpawnTimer -= dt;
-      if (this.powerUpSpawnTimer <= 0 && this.powerUps.length < 3) {
+      if (this.powerUpSpawnTimer <= 0 && this.powerUps.length < maxPowerUps) {
         this.spawnPowerUp();
-        this.powerUpSpawnTimer = this.phase === 'title' ? 5.5 : 7.0 + Math.random() * 3.0;
+        this.powerUpSpawnTimer = this.phase === 'title' ? 5.0 : 6.8 + Math.random() * 2.8;
       }
     }
 
-    // Update power-ups
     for (let i = this.powerUps.length - 1; i >= 0; i--) {
       const pu = this.powerUps[i];
       pu.age += dt;
-      if (pu.age >= pu.maxAge) {
-        this.powerUps.splice(i, 1);
-      }
+      if (pu.age >= pu.maxAge) this.powerUps.splice(i, 1);
     }
 
-    // Update all cars
+    // Cars update
     for (const car of this.cars) {
       if (!car.alive) {
-        // Slowly emit ember smoke from charred wreck
         car.wreckFireTime = Math.max(0, car.wreckFireTime - dt);
         car.smokeAcc += dt;
         if (car.smokeAcc > (car.wreckFireTime > 0 ? 0.14 : 0.42)) {
           car.smokeAcc = 0;
           this.spawnEngineSmoke(car.x, car.y, car.wreckFireTime > 0);
-          if (car.wreckFireTime > 0 && Math.random() < 0.55) {
+          if (car.wreckFireTime > 0 && Math.random() < 0.5) {
             this.spawnParticle({
               kind: 'fire',
               x: car.x + (Math.random() - 0.5) * 18,
               y: car.y + (Math.random() - 0.5) * 12,
-              vx: (Math.random() - 0.5) * 20,
-              vy: -30 - Math.random() * 25,
+              vx: (Math.random() - 0.5) * 18,
+              vy: -28 - Math.random() * 24,
               size: 6 + Math.random() * 6,
               grow: 4,
               life: 0,
-              maxLife: 0.25 + Math.random() * 0.2,
+              maxLife: 0.24 + Math.random() * 0.2,
               color: Math.random() > 0.4 ? '#F2741F' : '#FFD966',
               alpha: 0.9,
               rot: 0,
@@ -840,26 +1010,29 @@ export class DriftWreckEngine {
 
       if (car.isPlayer && this.phase === 'playing') {
         this.updatePlayerControls(car, dt);
+      } else if (this.mode === 'race') {
+        this.updateRaceAIControls(car, dt);
       } else {
-        this.updateAIControls(car, dt);
+        this.updateDerbyAIControls(car, dt);
       }
-      this.checkArenaWallCollision(car);
+
+      this.checkTrackWalls(car);
       this.checkTireStackCollisions(car);
       this.checkPowerUpPickup(car);
+      if (this.mode === 'race') {
+        this.updateRaceLapProgress(car);
+      }
       this.emitCarEffects(car, dt);
     }
 
-    // Car-to-car collisions (with directional damage & ram knockback)
+    // Exact same slamming & KO rules apply in BOTH Derby and Race!
     this.resolveCarCollisions();
 
-    // Update movable hay bales
     this.updateHayBales(dt);
-
-    // Update particles & floating popups
     this.updateParticles(dt);
     this.updatePopups(dt);
 
-    // Update drift combo decay
+    // Drift combo multiplier
     if (this.phase === 'playing') {
       const player = this.getPlayer();
       if (player && player.alive) {
@@ -877,7 +1050,6 @@ export class DriftWreckEngine {
           } else if (this.multiplier === 5) {
             this.comboProgress = 1;
           }
-          // Drift points stream
           this.addScore(dt * 42 * this.multiplier * (0.6 + player.driftIntensity));
         } else if (this.multiplier > 1 || this.comboDecay > 0) {
           this.comboDecay -= dt * 0.27;
@@ -890,43 +1062,99 @@ export class DriftWreckEngine {
       }
     }
 
-    // Demo battle auto-refresh when only 1 bot survives
+    // Demo refresh when title battle finishes
     if (this.phase === 'title') {
       const aliveBots = this.cars.filter((c) => c.alive).length;
       if (aliveBots <= 1) {
         this.demoRespawnTimer += dt;
-        if (this.demoRespawnTimer > 2.4) {
-          this.setupDemoBattle();
-        }
+        if (this.demoRespawnTimer > 2.4) this.setupDemoBattle(this.mode);
       }
     }
 
-    // Victory check
+    // Victory check (Derby OR Race via all KOs!)
     if (this.phase === 'playing' && !this.pendingPhase) {
       const player = this.getPlayer();
       const enemiesLeft = this.getAliveEnemies().length;
       if (player && player.alive && enemiesLeft === 0) {
-        const waveBonus = 500 * this.wave + Math.round(player.hp * 6);
-        this.addScore(waveBonus);
-        this.addPopup('ARENA CLEARED!', `+${waveBonus}`, player.x, player.y - 44, '#F5C451', 1.3);
+        const bonus = this.mode === 'race' ? 1200 + Math.round(player.hp * 6) : 500 * this.wave + Math.round(player.hp * 6);
+        this.addScore(bonus);
+        this.addPopup(
+          this.mode === 'race' ? 'ALL RIVALS KO!' : 'ARENA CLEARED!',
+          `+${bonus}`,
+          player.x,
+          player.y - 44,
+          '#F5C451',
+          1.28
+        );
+        this.finishReason = 'ko_all';
         this.pendingPhase = 'victory';
         this.finishDelay = 1.25;
       }
     }
 
-    // Audio continuous engine + tire screech
+    // Engine & tire screech audio
     const p = this.getPlayer();
     if (this.phase === 'playing' && p && p.alive) {
-      const spd = Math.hypot(p.vx, p.vy) / 460;
+      const spd = Math.hypot(p.vx, p.vy) / (this.mode === 'race' ? 540 : 460);
       this.sound.updateContinuous(spd, p.drifting ? p.driftIntensity : 0, p.isBoosting, true);
     } else {
       this.sound.updateContinuous(0, 0, false, false);
     }
 
-    // Camera follow & shake decay
     this.updateCamera(dt);
-    this.shakeMag = Math.max(0, this.shakeMag - dt * 36);
+    this.shakeMag = Math.max(0, this.shakeMag - dt * SHAKE_DECAY);
     this.boostPressedEdge = false;
+  }
+
+  private updateRaceLapProgress(car: Car): void {
+    if (car.finishedRace) return;
+    const prev = car.trackProgress;
+    const info = getRaceProgress(car.x, car.y);
+    car.trackProgress = info.progress;
+
+    // Track halfway passage so reversing over the start line can't fake a lap
+    if (info.progress > 0.35 && info.progress < 0.7) {
+      car.passedHalfway = true;
+    }
+
+    // Crossed start/finish line forward (from > 0.85 to < 0.15)
+    if (prev > 0.82 && info.progress < 0.18 && car.passedHalfway) {
+      car.passedHalfway = false;
+      if (car.lap >= TOTAL_LAPS) {
+        car.finishedRace = true;
+        car.raceFinishTime = this.raceTime;
+        if (car.isPlayer && this.phase === 'playing' && !this.pendingPhase) {
+          const pos = this.getPlayerPosition();
+          const placeBonus = Math.max(100, (8 - pos) * 280);
+          this.addScore(placeBonus);
+          if (pos === 1) {
+            this.addPopup('1ST PLACE!', `+${placeBonus}`, car.x, car.y - 42, '#F5C451', 1.32);
+            this.finishReason = 'finished_first';
+            this.pendingPhase = 'victory';
+          } else {
+            this.addPopup(`${this.formatOrdinal(pos)} PLACE`, `+${placeBonus}`, car.x, car.y - 42, '#E8DAC2', 1.2);
+            this.finishReason = 'finished_other';
+            this.pendingPhase = 'victory';
+          }
+          this.finishDelay = 1.2;
+        }
+      } else {
+        car.lap += 1;
+        if (car.isPlayer && this.phase === 'playing') {
+          this.sound.playPowerUp();
+          const text = car.lap === TOTAL_LAPS ? 'FINAL LAP!' : `LAP ${car.lap}/${TOTAL_LAPS}`;
+          this.addPopup(text, 'KEEP SLAMMING', car.x, car.y - 40, '#F5C451', 1.2);
+          this.addScore(150 * Math.max(1, this.multiplier));
+        }
+      }
+    }
+  }
+
+  private formatOrdinal(n: number): string {
+    if (n === 1) return '1ST';
+    if (n === 2) return '2ND';
+    if (n === 3) return '3RD';
+    return `${n}TH`;
   }
 
   private updatePlayerControls(car: Car, dt: number): void {
@@ -942,16 +1170,14 @@ export class DriftWreckEngine {
     const throttle = this.input.gas ? 1 : 0;
     const brake = this.input.brake ? 1 : 0;
 
-    // Turbo Ram activation: tap fires guaranteed 0.45s burst using 24 turbo; hold drains smoothly
     if (this.boostPressedEdge && car.turbo >= 24 && !car.isBoosting && car.boostCooldown <= 0) {
       car.isBoosting = true;
       car.boostTimer = 0.45;
       car.turbo = Math.max(0, car.turbo - 22);
       this.sound.playTurbo();
-      this.shakeMag = Math.max(this.shakeMag, 4.5);
-      // Give immediate forward surge kick
-      car.vx += Math.cos(car.angle) * 140;
-      car.vy += Math.sin(car.angle) * 140;
+      this.addShake(1.2);
+      car.vx += Math.cos(car.angle) * 145;
+      car.vy += Math.sin(car.angle) * 145;
     }
 
     if (car.isBoosting) {
@@ -966,10 +1192,154 @@ export class DriftWreckEngine {
       }
     }
 
-    this.applyDrivingForces(car, steerInput, throttle, brake, dt, 1.0);
+    const modeBoost = this.mode === 'race' ? 1.16 : 1.0;
+    this.applyDrivingForces(car, steerInput, throttle, brake, dt, modeBoost);
   }
 
-  private updateAIControls(car: Car, dt: number): void {
+  private updateRaceAIControls(car: Car, dt: number): void {
+    car.hitFlash = Math.max(0, car.hitFlash - dt * 4.5);
+    car.shieldTimer = Math.max(0, car.shieldTimer - dt);
+    car.spinTimer = Math.max(0, car.spinTimer - dt);
+    car.boostCooldown = Math.max(0, car.boostCooldown - dt);
+    car.aiDodgeTimer = Math.max(0, car.aiDodgeTimer - dt);
+    car.aiReverseTimer = Math.max(0, car.aiReverseTimer - dt);
+    car.aiLaneTimer -= dt;
+
+    if (car.aiLaneTimer <= 0) {
+      car.aiLaneTimer = 2.0 + Math.random() * 2.8;
+      car.aiLaneOffset = (Math.random() - 0.5) * (TRACK_WIDTH - 135);
+    }
+
+    const wpInfo = getRaceProgress(car.x, car.y);
+    const lookAheadIdx = (wpInfo.wpIndex + 5) % RACE_WAYPOINTS.length;
+    const wp = RACE_WAYPOINTS[lookAheadIdx];
+    const sideNx = -wp.ty;
+    const sideNy = wp.tx;
+
+    let targetX = wp.x + sideNx * car.aiLaneOffset;
+    let targetY = wp.y + sideNy * car.aiLaneOffset;
+
+    // Aggressive side-slamming opportunity during the race!
+    let slamming = false;
+    for (const other of this.cars) {
+      if (other.id === car.id || !other.alive) continue;
+      const d = dist(car.x, car.y, other.x, other.y);
+      if (d < 155) {
+        const toOtherX = (other.x - car.x) / (d || 1);
+        const toOtherY = (other.y - car.y) / (d || 1);
+        const aheadAlign = Math.cos(car.angle) * toOtherX + Math.sin(car.angle) * toOtherY;
+        if (aheadAlign > -0.15 && Math.random() < car.aiAggression * 0.72) {
+          // Aim right into their flank or rear quarter to score a KO slam!
+          targetX = other.x + other.vx * 0.14;
+          targetY = other.y + other.vy * 0.14;
+          slamming = true;
+          if (!car.isBoosting && car.boostCooldown <= 0 && car.turbo >= 38 && d > 70 && aheadAlign > 0.65) {
+            car.isBoosting = true;
+            car.boostTimer = 0.45;
+            car.turbo = Math.max(0, car.turbo - 28);
+            car.vx += Math.cos(car.angle) * 120;
+            car.vy += Math.sin(car.angle) * 120;
+          }
+          break;
+        }
+      }
+    }
+
+    // Also fire Nitro Ram on wide straightaways!
+    if (!slamming && !car.isBoosting && car.boostCooldown <= 0 && car.turbo >= 65) {
+      const straightErr = Math.abs(normalizeAngle(Math.atan2(wp.ty, wp.tx) - car.angle));
+      if (straightErr < 0.16 && Math.random() < dt * 0.9) {
+        car.isBoosting = true;
+        car.boostTimer = 0.48;
+        car.turbo = Math.max(0, car.turbo - 30);
+        car.vx += Math.cos(car.angle) * 110;
+        car.vy += Math.sin(car.angle) * 110;
+      }
+    }
+
+    // Dodge incoming boosting player/rival if directly behind
+    if (car.aiDodgeTimer <= 0) {
+      for (const other of this.cars) {
+        if (other.id === car.id || !other.alive || !other.isBoosting) continue;
+        const d = dist(car.x, car.y, other.x, other.y);
+        if (d < 240) {
+          const toMeX = (car.x - other.x) / (d || 1);
+          const toMeY = (car.y - other.y) / (d || 1);
+          if (Math.cos(other.angle) * toMeX + Math.sin(other.angle) * toMeY > 0.8) {
+            car.aiDodgeTimer = 0.45;
+            car.aiLaneOffset = clamp(car.aiLaneOffset + (Math.random() > 0.5 ? 120 : -120), -130, 130);
+            break;
+          }
+        }
+      }
+    }
+
+    // Grab nearby power-up if roughly ahead
+    if (!slamming) {
+      for (const pu of this.powerUps) {
+        const d = dist(car.x, car.y, pu.x, pu.y);
+        if (d < 240) {
+          const align = Math.cos(car.angle) * ((pu.x - car.x) / d) + Math.sin(car.angle) * ((pu.y - car.y) / d);
+          if (align > 0.45 && (pu.type !== 'repair' || car.hp < car.maxHp * 0.72)) {
+            targetX = pu.x;
+            targetY = pu.y;
+            break;
+          }
+        }
+      }
+    }
+
+    // Unstick recovery
+    const speed = Math.hypot(car.vx, car.vy);
+    if (speed < 48 && !car.isBoosting) {
+      car.aiStuckTimer += dt;
+      if (car.aiStuckTimer > 0.75) {
+        car.aiReverseTimer = 0.5;
+        car.aiStuckTimer = 0;
+      }
+    } else {
+      car.aiStuckTimer = Math.max(0, car.aiStuckTimer - dt * 1.4);
+    }
+
+    if (car.isBoosting) {
+      car.boostTimer -= dt;
+      if (car.boostTimer <= 0) {
+        car.isBoosting = false;
+        car.boostCooldown = 1.6 + Math.random() * 1.3;
+      }
+    }
+
+    const desiredAngle = Math.atan2(targetY - car.y, targetX - car.x);
+    const angleErr = normalizeAngle(desiredAngle - car.angle);
+    let steer = clamp(angleErr * 2.1, -1, 1);
+    let throttle = 0.96;
+    let brake = 0;
+
+    if (car.aiReverseTimer > 0) {
+      throttle = 0;
+      brake = 1;
+      steer = -Math.sign(angleErr || 1);
+    } else if (Math.abs(angleErr) > 1.25 && speed > 210) {
+      brake = 0.55;
+      throttle = 0.45;
+    }
+
+    // Subtle rubber-banding so race stays exciting pack combat!
+    let pace = 1.02 * car.waveBoost;
+    if (this.phase === 'playing') {
+      const p = this.getPlayer();
+      if (p && p.alive) {
+        const scoreBot = car.lap + car.trackProgress;
+        const scorePlayer = p.lap + p.trackProgress;
+        if (scoreBot > scorePlayer + 0.14) pace *= 0.9;
+        else if (scoreBot < scorePlayer - 0.16) pace *= 1.1;
+      }
+    }
+
+    this.applyDrivingForces(car, steer, throttle, brake, dt, clamp(pace, 0.88, 1.14));
+  }
+
+  private updateDerbyAIControls(car: Car, dt: number): void {
     car.hitFlash = Math.max(0, car.hitFlash - dt * 4.5);
     car.shieldTimer = Math.max(0, car.shieldTimer - dt);
     car.spinTimer = Math.max(0, car.spinTimer - dt);
@@ -977,7 +1347,6 @@ export class DriftWreckEngine {
     car.aiDodgeTimer = Math.max(0, car.aiDodgeTimer - dt);
     car.aiReverseTimer = Math.max(0, car.aiReverseTimer - dt);
 
-    // Pick smart target periodically (bots fight each other AND the player!)
     car.aiThinkTimer -= dt;
     if (car.aiThinkTimer <= 0 || !car.aiTargetId) {
       car.aiThinkTimer = 0.8 + Math.random() * 1.1;
@@ -988,17 +1357,11 @@ export class DriftWreckEngine {
         if (other.id === car.id || !other.alive) continue;
         const d = dist(car.x, car.y, other.x, other.y);
         let sc = -d * 0.85;
-        // Prefer low HP targets for exciting derby finishes
         sc += (1 - other.hp / other.maxHp) * 190;
-        // Slightly favor player in active play, but keep bots actively brawling each other
-        if (other.isPlayer && this.phase === 'playing') {
-          sc += 65 * car.aiAggression;
-        }
+        if (other.isPlayer && this.phase === 'playing') sc += 65 * car.aiAggression;
         if (car.livery.style === 'flanker') {
-          // Bonus for broadside opportunities
           const toMe = Math.atan2(car.y - other.y, car.x - other.x);
-          const flankFactor = Math.abs(Math.sin(toMe - other.angle));
-          sc += flankFactor * 110;
+          sc += Math.abs(Math.sin(toMe - other.angle)) * 110;
         }
         sc += (Math.random() - 0.5) * 120;
         if (sc > bestScore) {
@@ -1009,7 +1372,6 @@ export class DriftWreckEngine {
       car.aiTargetId = bestTarget ? bestTarget.id : null;
     }
 
-    // Check for incoming boosting rammer — dodge!
     if (car.aiDodgeTimer <= 0) {
       for (const other of this.cars) {
         if (other.id === car.id || !other.alive || !other.isBoosting) continue;
@@ -1031,7 +1393,6 @@ export class DriftWreckEngine {
     let targetX = CENTER_X;
     let targetY = CENTER_Y;
 
-    // Seek nearby power-up if damaged or very close
     let seekingPowerUp = false;
     for (const pu of this.powerUps) {
       const d = dist(car.x, car.y, pu.x, pu.y);
@@ -1052,22 +1413,12 @@ export class DriftWreckEngine {
       targetX = target.x + target.vx * leadTime;
       targetY = target.y + target.vy * leadTime;
 
-      // Flanker aims slightly offset to hit sides
       if (car.livery.style === 'flanker' && d > 110) {
-        const sideX = -Math.sin(target.angle) * 44;
-        const sideY = Math.cos(target.angle) * 44;
-        targetX += sideX;
-        targetY += sideY;
+        targetX += -Math.sin(target.angle) * 44;
+        targetY += Math.cos(target.angle) * 44;
       }
 
-      // Trigger AI turbo ram when lined up
-      if (
-        !car.isBoosting &&
-        car.boostCooldown <= 0 &&
-        car.turbo >= 42 &&
-        d > 95 &&
-        d < 330
-      ) {
+      if (!car.isBoosting && car.boostCooldown <= 0 && car.turbo >= 42 && d > 95 && d < 330) {
         const aimErr = Math.abs(normalizeAngle(Math.atan2(targetY - car.y, targetX - car.x) - car.angle));
         if (aimErr < 0.34 && Math.random() < dt * (1.2 + car.aiAggression)) {
           car.isBoosting = true;
@@ -1079,21 +1430,18 @@ export class DriftWreckEngine {
       }
     }
 
-    // Dodge override
     if (car.aiDodgeTimer > 0) {
       const dodgeAng = car.angle + car.aiDodgeDir * 1.25;
       targetX = car.x + Math.cos(dodgeAng) * 180;
       targetY = car.y + Math.sin(dodgeAng) * 180;
     }
 
-    // Smooth wall avoidance pulling back into the dirt bowl
     const wall = arenaWallInfo(car.x, car.y);
     if (wall.dist > -115) {
       targetX = lerp(targetX, CENTER_X, 0.65);
       targetY = lerp(targetY, CENTER_Y, 0.65);
     }
 
-    // Unstick if pinned against wall or wreck
     const speed = Math.hypot(car.vx, car.vy);
     if (speed < 48 && !car.isBoosting) {
       car.aiStuckTimer += dt;
@@ -1114,8 +1462,7 @@ export class DriftWreckEngine {
     }
 
     const desiredAngle = Math.atan2(targetY - car.y, targetX - car.x);
-    let angleErr = normalizeAngle(desiredAngle - car.angle);
-
+    const angleErr = normalizeAngle(desiredAngle - car.angle);
     let steer = clamp(angleErr * 1.9 * car.aiDriftBias, -1, 1);
     let throttle = 0.92;
     let brake = 0;
@@ -1125,7 +1472,6 @@ export class DriftWreckEngine {
       brake = 1;
       steer = -Math.sign(angleErr || 1);
     } else if (Math.abs(angleErr) > 1.75 && speed > 190) {
-      // Swing rear around in a badass AI handbrake drift
       brake = 0.7;
       throttle = 0.4;
     }
@@ -1150,7 +1496,6 @@ export class DriftWreckEngine {
     let forwardVel = car.vx * fx + car.vy * fy;
     let lateralVel = car.vx * rx + car.vy * ry;
 
-    // Visual front wheel steer angle
     car.steerAngle = lerp(car.steerAngle, steerInput * 0.5, dt * 12);
 
     const speed = Math.hypot(car.vx, car.vy);
@@ -1168,50 +1513,37 @@ export class DriftWreckEngine {
     }
 
     if (brake > 0) {
-      if (forwardVel > 25) {
-        forwardVel -= 560 * brake * dt;
-      } else {
-        forwardVel -= 295 * brake * dt;
-      }
+      if (forwardVel > 25) forwardVel -= 560 * brake * dt;
+      else forwardVel -= 295 * brake * dt;
     } else if (throttle === 0 && !car.isBoosting) {
-      // Natural rolling drag
       forwardVel *= Math.exp(-1.75 * dt);
     }
 
     forwardVel = clamp(forwardVel, -reverseMax, maxSpeed);
 
-    // Slippery, satisfying arcade drift physics!
     const turningHard = Math.abs(steerInput) > 0.25 && speed > 95;
     const handbraking = car.braking && Math.abs(steerInput) > 0.1;
 
-    // Kick the rear out smoothly when turning under throttle or braking
-    const lateralGrip = car.spinTimer > 0
-      ? 1.15
-      : handbraking
-      ? 1.45
-      : turningHard && (throttle > 0 || car.isBoosting)
-      ? 2.25
-      : turningHard
-      ? 3.1
-      : 6.2;
+    const lateralGrip =
+      car.spinTimer > 0
+        ? 1.15
+        : handbraking
+        ? 1.45
+        : turningHard && (throttle > 0 || car.isBoosting)
+        ? 2.3
+        : turningHard
+        ? 3.15
+        : 6.2;
 
     const steerRate =
-      car.spinTimer > 0
-        ? 0.45
-        : handbraking
-        ? 3.55
-        : car.isBoosting
-        ? 2.15
-        : 2.75;
+      car.spinTimer > 0 ? 0.45 : handbraking ? 3.55 : car.isBoosting ? 2.15 : 2.75;
 
     const speedFactor = clamp(Math.abs(forwardVel) / 140, 0, 1);
     const dirSign = forwardVel >= -10 ? 1 : -1;
 
     if (Math.abs(steerInput) > 0.01 && speed > 16) {
       const targetAngVel = steerInput * steerRate * (0.45 + 0.55 * speedFactor) * dirSign;
-      // Add slight extra tail-out momentum on hard turns
       car.angularVel = lerp(car.angularVel, targetAngVel, dt * (handbraking ? 9.5 : 7.8));
-      // Kick lateral slide slightly opposite to turn for unmistakable arcade drift feel
       if ((throttle > 0 || handbraking) && speed > 120 && car.spinTimer <= 0) {
         lateralVel -= steerInput * (handbraking ? 155 : 72) * dt;
       }
@@ -1219,13 +1551,11 @@ export class DriftWreckEngine {
       car.angularVel *= Math.exp(-6.5 * dt);
     }
 
-    // Damp lateral velocity according to current grip
     lateralVel *= Math.exp(-lateralGrip * dt);
 
-    // Slight speed bleed during heavy sideways slide so drifting feels weighty
     const slideSpeed = Math.abs(lateralVel);
     if (slideSpeed > 65 && !car.isBoosting) {
-      forwardVel *= Math.exp(-0.35 * dt);
+      forwardVel *= Math.exp(-0.32 * dt);
     }
 
     car.angle = normalizeAngle(car.angle + car.angularVel * dt);
@@ -1241,7 +1571,6 @@ export class DriftWreckEngine {
     car.x += car.vx * dt;
     car.y += car.vy * dt;
 
-    // Detect active drifting & charge Turbo / Ram bar
     const isDrifting =
       speed > 105 &&
       (slideSpeed > 52 || (turningHard && Math.abs(car.angularVel) > 1.35 && slideSpeed > 36));
@@ -1257,43 +1586,55 @@ export class DriftWreckEngine {
     } else {
       car.driftIntensity = Math.max(0, car.driftIntensity - dt * 5);
       car.driftTime = 0;
-      // Gentle passive trickle so players are never completely stranded
-      car.turbo = Math.min(car.maxTurbo, car.turbo + (car.isPlayer ? 2.8 : 4.2) * dt);
+      car.turbo = Math.min(car.maxTurbo, car.turbo + (car.isPlayer ? 3.2 : 4.2) * dt);
     }
   }
 
-  private checkArenaWallCollision(car: Car): void {
-    const info = arenaWallInfo(car.x, car.y);
-    const limit = -car.radius - 4;
-    if (info.dist > limit) {
-      const pen = info.dist - limit;
-      car.x -= info.nx * pen;
-      car.y -= info.ny * pen;
-
-      const vn = car.vx * info.nx + car.vy * info.ny;
+  private checkTrackWalls(car: Car): void {
+    const bounceFromNormal = (nx: number, ny: number, pen: number) => {
+      car.x -= nx * pen;
+      car.y -= ny * pen;
+      const vn = car.vx * nx + car.vy * ny;
       if (vn > 0) {
-        const bounce = vn > 140 ? 0.42 : 0.22;
-        car.vx -= (1 + bounce) * vn * info.nx;
-        car.vy -= (1 + bounce) * vn * info.ny;
-        // Scrape tangential friction
-        car.vx *= 0.92;
-        car.vy *= 0.92;
-
-        if (vn > 110) {
-          const hitX = car.x + info.nx * car.radius;
-          const hitY = car.y + info.ny * car.radius;
-          this.spawnSparks(hitX, hitY, -info.nx, -info.ny, Math.min(12, Math.floor(vn / 28)), 190);
-          this.spawnDust(hitX, hitY, -info.nx * 50, -info.ny * 50, 10, 0.5);
+        const bounce = vn > 140 ? 0.36 : 0.2;
+        car.vx -= (1 + bounce) * vn * nx;
+        car.vy -= (1 + bounce) * vn * ny;
+        car.vx *= 0.94;
+        car.vy *= 0.94;
+        if (vn > 115) {
+          const hitX = car.x + nx * car.radius;
+          const hitY = car.y + ny * car.radius;
+          this.spawnSparks(hitX, hitY, -nx, -ny, Math.min(10, Math.floor(vn / 30)), 180);
+          this.spawnDust(hitX, hitY, -nx * 45, -ny * 45, 9, 0.44);
           if (car.isPlayer) {
-            this.shakeMag = Math.max(this.shakeMag, Math.min(9, vn * 0.022));
-            this.sound.playCrash(vn / 360, false);
+            this.addShake(Math.min(2.6, vn * 0.008));
+            this.sound.playCrash(vn / 380, false);
           }
-          // Light wall damage on huge slams
-          if (vn > 235) {
-            const wallDmg = (vn - 220) * 0.045 * (car.shieldTimer > 0 ? 0.35 : 1);
+          if (vn > 245) {
+            const wallDmg = (vn - 230) * 0.042 * (car.shieldTimer > 0 ? 0.35 : 1);
             this.applyDamage(car, wallDmg, null, 'WALL');
           }
         }
+      }
+    };
+
+    if (this.mode === 'race') {
+      const outer = raceOuterWallInfo(car.x, car.y);
+      const outerLimit = -car.radius - 4;
+      if (outer.dist > outerLimit) {
+        bounceFromNormal(outer.nx, outer.ny, outer.dist - outerLimit);
+      }
+      const inner = raceInnerWallInfo(car.x, car.y);
+      const innerLimit = car.radius + 10;
+      if (inner.dist < innerLimit) {
+        // Flip normal so it points INTO the inner island (pushing car outward onto track)
+        bounceFromNormal(-inner.nx, -inner.ny, innerLimit - inner.dist);
+      }
+    } else {
+      const info = arenaWallInfo(car.x, car.y);
+      const limit = -car.radius - 4;
+      if (info.dist > limit) {
+        bounceFromNormal(info.nx, info.ny, info.dist - limit);
       }
     }
   }
@@ -1311,21 +1652,13 @@ export class DriftWreckEngine {
         car.y += ny * (minD - d);
         const vn = car.vx * nx + car.vy * ny;
         if (vn < 0) {
-          // Tires are bouncy!
-          car.vx -= 1.62 * vn * nx;
-          car.vy -= 1.62 * vn * ny;
-          car.angularVel += (Math.random() - 0.5) * 1.4;
+          car.vx -= 1.58 * vn * nx;
+          car.vy -= 1.58 * vn * ny;
+          car.angularVel += (Math.random() - 0.5) * 1.2;
           if (Math.abs(vn) > 95) {
-            this.spawnDust(
-              tire.x + nx * tire.radius,
-              tire.y + ny * tire.radius,
-              nx * 60,
-              ny * 60,
-              11,
-              0.5
-            );
+            this.spawnDust(tire.x + nx * tire.radius, tire.y + ny * tire.radius, nx * 55, ny * 55, 10, 0.45);
             if (car.isPlayer) {
-              this.shakeMag = Math.max(this.shakeMag, 4);
+              this.addShake(1.4);
               this.sound.playCrash(Math.abs(vn) / 380, false);
             }
           }
@@ -1369,11 +1702,11 @@ export class DriftWreckEngine {
           vx: 0,
           vy: 0,
           size: 12,
-          grow: 145,
+          grow: 140,
           life: 0,
-          maxLife: 0.32,
+          maxLife: 0.3,
           color: pu.type === 'repair' ? '#79C46C' : pu.type === 'bumper' ? '#E8C05A' : '#F28B3B',
-          alpha: 0.72,
+          alpha: 0.7,
           rot: 0,
           vRot: 0,
           drag: 0,
@@ -1390,7 +1723,6 @@ export class DriftWreckEngine {
         const b = this.cars[j];
         if (!a.alive && !b.alive) continue;
 
-        // Fast dual-hull contact detection (front bumper + rear bumper spheres)
         const aOff = 13;
         const bOff = 13;
         const rNode = 15.5;
@@ -1425,7 +1757,6 @@ export class DriftWreckEngine {
 
         if (bestOverlap <= 0) continue;
 
-        // Separate cars cleanly
         const massA = a.alive ? 1 : 2.2;
         const massB = b.alive ? 1 : 2.2;
         const totalInv = 1 / massA + 1 / massB;
@@ -1438,14 +1769,13 @@ export class DriftWreckEngine {
           b.y += ny * bestOverlap * (1 / massB / totalInv);
         }
 
-        // Relative velocity along contact normal (pointing from A to B)
         const rvx = b.vx - a.vx;
         const rvy = b.vy - a.vy;
         const relVelN = rvx * nx + rvy * ny;
         if (relVelN > 0) continue;
 
         const impactSpeed = -relVelN;
-        const restitution = a.isBoosting || b.isBoosting ? 0.62 : 0.45;
+        const restitution = a.isBoosting || b.isBoosting ? 0.6 : 0.44;
         const jImp = (-(1 + restitution) * relVelN) / totalInv;
 
         if (a.alive) {
@@ -1461,41 +1791,33 @@ export class DriftWreckEngine {
 
         if (impactSpeed < 45) continue;
 
-        // Angular torque based on where impact struck relative to car center
         const addSpin = (car: Car, fx: number, fy: number, scale: number) => {
           const rx = hitX - car.x;
           const ry = hitY - car.y;
-          const torque = (rx * fy - ry * fx) * 0.0011 * scale;
-          car.angularVel = clamp(car.angularVel + torque, -8.5, 8.5);
+          const torque = (rx * fy - ry * fx) * 0.001 * scale;
+          car.angularVel = clamp(car.angularVel + torque, -8.2, 8.2);
         };
-        if (a.alive) addSpin(a, -nx * impactSpeed, -ny * impactSpeed, b.isBoosting ? 2.4 : 1.0);
-        if (b.alive) addSpin(b, nx * impactSpeed, ny * impactSpeed, a.isBoosting ? 2.4 : 1.0);
+        if (a.alive) addSpin(a, -nx * impactSpeed, -ny * impactSpeed, b.isBoosting ? 2.2 : 1.0);
+        if (b.alive) addSpin(b, nx * impactSpeed, ny * impactSpeed, a.isBoosting ? 2.2 : 1.0);
 
-        // If one car is a dead wreck, just sparks & thump
         if (!a.alive || !b.alive) {
-          this.spawnSparks(hitX, hitY, nx, ny, 8, 210);
+          this.spawnSparks(hitX, hitY, nx, ny, 8, 200);
           if (a.isPlayer || b.isPlayer) {
-            this.sound.playCrash(impactSpeed / 320, false);
-            this.shakeMag = Math.max(this.shakeMag, Math.min(8, impactSpeed * 0.02));
+            this.sound.playCrash(impactSpeed / 340, false);
+            this.addShake(Math.min(2.2, impactSpeed * 0.007));
           }
           continue;
         }
 
-        // Directional damage analysis!
-        // Normal points A -> B.
-        // For A hitting B: if A's nose aligns with normal, A is the attacker.
-        const aNoseAlign = Math.cos(a.angle) * nx + Math.sin(a.angle) * ny; // +1 = A nose-first into B
-        const bNoseAlign = Math.cos(b.angle) * -nx + Math.sin(b.angle) * -ny; // +1 = B nose-first into A
-
+        const aNoseAlign = Math.cos(a.angle) * nx + Math.sin(a.angle) * ny;
+        const bNoseAlign = Math.cos(b.angle) * -nx + Math.sin(b.angle) * -ny;
         const hitOnBFromFront = Math.abs(Math.cos(b.angle) * nx + Math.sin(b.angle) * ny);
         const hitOnAFromFront = Math.abs(Math.cos(a.angle) * nx + Math.sin(a.angle) * ny);
 
-        // Side/rear check: dot < 0.65 OR hit squarely from behind (noseAlign < -0.5)
         const bHitSideOrRear = hitOnBFromFront < 0.68 || bNoseAlign < -0.45;
         const aHitSideOrRear = hitOnAFromFront < 0.68 || aNoseAlign < -0.45;
 
         const baseDmg = clamp((impactSpeed - 35) * 0.095, 3, 28);
-
         let dmgToB = baseDmg;
         let dmgToA = baseDmg;
         let labelB: string | null = null;
@@ -1504,9 +1826,8 @@ export class DriftWreckEngine {
         const aIsRamming = a.isBoosting && aNoseAlign > 0.35;
         const bIsRamming = b.isBoosting && bNoseAlign > 0.35;
 
-        // Directional multipliers
         if (bHitSideOrRear && aNoseAlign > 0.35) {
-          dmgToB *= 2.0; // 2x side/rear damage!
+          dmgToB *= 2.0;
           dmgToA *= 0.22;
           labelB = bNoseAlign < -0.45 ? 'REAR END!' : 'SIDE SLAM!';
           b.spinTimer = Math.max(b.spinTimer, 0.35);
@@ -1517,27 +1838,25 @@ export class DriftWreckEngine {
           a.spinTimer = Math.max(a.spinTimer, 0.35);
         }
 
-        // Turbo Ram bonus!
         if (aIsRamming) {
           dmgToB = dmgToB * 2.15 + 14;
           dmgToA *= 0.14;
           labelB = bHitSideOrRear ? 'T-BONE RAM!' : 'RAM SLAM!';
-          b.spinTimer = Math.max(b.spinTimer, 0.68);
-          b.vx += nx * 245;
-          b.vy += ny * 245;
-          b.angularVel += (Math.random() > 0.5 ? 1 : -1) * 5.8;
+          b.spinTimer = Math.max(b.spinTimer, 0.65);
+          b.vx += nx * 240;
+          b.vy += ny * 240;
+          b.angularVel += (Math.random() > 0.5 ? 1 : -1) * 5.6;
         }
         if (bIsRamming) {
           dmgToA = dmgToA * 2.15 + 14;
           dmgToB *= 0.14;
           labelA = aHitSideOrRear ? 'T-BONE RAM!' : 'RAM SLAM!';
-          a.spinTimer = Math.max(a.spinTimer, 0.68);
-          a.vx -= nx * 245;
-          a.vy -= ny * 245;
-          a.angularVel += (Math.random() > 0.5 ? 1 : -1) * 5.8;
+          a.spinTimer = Math.max(a.spinTimer, 0.65);
+          a.vx -= nx * 240;
+          a.vy -= ny * 240;
+          a.angularVel += (Math.random() > 0.5 ? 1 : -1) * 5.6;
         }
 
-        // Heavy Bumper power-up: +65% outgoing damage, -65% incoming damage
         if (a.shieldTimer > 0) {
           dmgToB *= 1.65;
           dmgToA *= 0.35;
@@ -1547,7 +1866,6 @@ export class DriftWreckEngine {
           dmgToB *= 0.35;
         }
 
-        // Apply cooldown so scraping cars don't tick 60 times/sec
         const now = this.elapsedTime;
         const playerInvolved = a.isPlayer || b.isPlayer;
         const isHeavy = aIsRamming || bIsRamming || impactSpeed > 260;
@@ -1561,28 +1879,26 @@ export class DriftWreckEngine {
           a.lastHitTime = now;
         }
 
-        // Sparks & metallic crunch juice
-        this.spawnSparks(hitX, hitY, -nx, -ny, isHeavy ? 20 : 10, isHeavy ? 310 : 220);
-        this.spawnSparks(hitX, hitY, nx, ny, isHeavy ? 20 : 10, isHeavy ? 310 : 220);
-        this.spawnDust(hitX, hitY, 0, 0, isHeavy ? 16 : 10, 0.45);
+        this.spawnSparks(hitX, hitY, -nx, -ny, isHeavy ? 18 : 9, isHeavy ? 290 : 210);
+        this.spawnSparks(hitX, hitY, nx, ny, isHeavy ? 18 : 9, isHeavy ? 290 : 210);
+        this.spawnDust(hitX, hitY, 0, 0, isHeavy ? 14 : 9, 0.42);
 
         if (playerInvolved) {
           this.sound.playCrash(impactSpeed / 260, isHeavy);
-          this.shakeMag = Math.max(this.shakeMag, isHeavy ? 13 : Math.min(8, impactSpeed * 0.025));
+          // Much smoother, subtler impact shake!
+          this.addShake(isHeavy ? 3.8 : Math.min(2.4, impactSpeed * 0.008));
           if (isHeavy) {
-            this.hitStopTimer = Math.max(this.hitStopTimer, 0.036);
+            this.hitStopTimer = Math.max(this.hitStopTimer, 0.016);
           }
 
-          // Combo reward & points for landing solid player hits
           if (a.isPlayer && dmgToB >= 8) {
             this.damageDealt += Math.round(dmgToB);
             this.comboDecay = 1;
             const mult = Math.max(1, this.multiplier);
             this.addScore(dmgToB * 7 * mult);
-            // Bonus turbo for landing rams/side hits
             a.turbo = Math.min(a.maxTurbo, a.turbo + (bHitSideOrRear ? 10 : 5));
             if (labelB && b.alive) {
-              this.addPopup(labelB, `+${Math.round(dmgToB * 7 * mult)}`, hitX, hitY - 26, aIsRamming ? '#FFA63D' : '#F4E7CF', isHeavy ? 1.18 : 1.0);
+              this.addPopup(labelB, `+${Math.round(dmgToB * 7 * mult)}`, hitX, hitY - 26, aIsRamming ? '#FFA63D' : '#F4E7CF', isHeavy ? 1.16 : 1.0);
             }
           } else if (b.isPlayer && dmgToA >= 8) {
             this.damageDealt += Math.round(dmgToA);
@@ -1591,11 +1907,10 @@ export class DriftWreckEngine {
             this.addScore(dmgToA * 7 * mult);
             b.turbo = Math.min(b.maxTurbo, b.turbo + (aHitSideOrRear ? 10 : 5));
             if (labelA && a.alive) {
-              this.addPopup(labelA, `+${Math.round(dmgToA * 7 * mult)}`, hitX, hitY - 26, bIsRamming ? '#FFA63D' : '#F4E7CF', isHeavy ? 1.18 : 1.0);
+              this.addPopup(labelA, `+${Math.round(dmgToA * 7 * mult)}`, hitX, hitY - 26, bIsRamming ? '#FFA63D' : '#F4E7CF', isHeavy ? 1.16 : 1.0);
             }
           }
         } else if (this.phase === 'playing') {
-          // Subtle distance-attenuated distant bot crunch!
           const p = this.getPlayer();
           if (p && dist(p.x, p.y, hitX, hitY) < 520) {
             this.sound.playCrash(impactSpeed / 560, false);
@@ -1609,9 +1924,7 @@ export class DriftWreckEngine {
     if (!target.alive || amount <= 0) return;
     target.hp = Math.max(0, target.hp - amount);
     target.hitFlash = 1;
-    if (attacker) {
-      target.lastAttackerId = attacker.id;
-    }
+    if (attacker) target.lastAttackerId = attacker.id;
 
     if (target.hp <= 0) {
       target.alive = false;
@@ -1625,25 +1938,26 @@ export class DriftWreckEngine {
 
       if (this.phase === 'playing') {
         if (target.isPlayer) {
-          this.addPopup('WRECKED!', undefined, target.x, target.y - 36, '#E85D3F', 1.35);
+          this.addPopup('WRECKED!', undefined, target.x, target.y - 36, '#E85D3F', 1.32);
+          this.finishReason = 'wrecked';
           this.pendingPhase = 'gameover';
           this.finishDelay = 1.35;
         } else {
           const playerGotKill = attacker?.isPlayer || target.lastAttackerId === 'player';
-          const killPts = (playerGotKill ? 400 : 200) * Math.max(1, this.multiplier);
+          const killPts = (playerGotKill ? 450 : 200) * Math.max(1, this.multiplier);
           this.kills += 1;
           this.addScore(killPts);
           if (playerGotKill) {
             const p = this.getPlayer();
             if (p && p.alive) {
-              p.turbo = Math.min(p.maxTurbo, p.turbo + 35);
+              p.turbo = Math.min(p.maxTurbo, p.turbo + 38);
               this.multiplier = Math.min(5, this.multiplier + 1);
               this.maxCombo = Math.max(this.maxCombo, this.multiplier);
               this.comboDecay = 1;
             }
           }
           this.addPopup(
-            playerGotKill ? 'WRECKED!' : 'KO!',
+            playerGotKill ? (this.mode === 'race' ? 'TAKEDOWN!' : 'WRECKED!') : 'KO!',
             `+${killPts}`,
             target.x,
             target.y - 38,
@@ -1667,24 +1981,23 @@ export class DriftWreckEngine {
     const rx = car.x + cos * rearOffset + sin * trackHalf;
     const ry = car.y + sin * rearOffset - cos * trackHalf;
 
-    // Persistent skid marks & tire smoke while drifting or braking hard
     if ((car.drifting || car.braking) && Math.hypot(car.vx, car.vy) > 75) {
       if (car.hasPrevWheels) {
         const sc = this.skidCtx;
         const alpha = clamp(car.drifting ? 0.24 + car.driftIntensity * 0.26 : 0.2, 0.14, 0.5);
         sc.lineCap = 'round';
-        // Outer lighter dirt rut groove
-        sc.strokeStyle = `rgba(92, 62, 34, ${alpha * 0.55})`;
-        sc.lineWidth = 8.5;
-        sc.beginPath();
-        sc.moveTo(car.lastLeftWheelX, car.lastLeftWheelY);
-        sc.lineTo(lx, ly);
-        sc.moveTo(car.lastRightWheelX, car.lastRightWheelY);
-        sc.lineTo(rx, ry);
-        sc.stroke();
-        // Dark rubber skid mark
-        sc.strokeStyle = `rgba(38, 28, 20, ${alpha})`;
-        sc.lineWidth = 4.6;
+        if (this.mode === 'derby') {
+          sc.strokeStyle = `rgba(92, 62, 34, ${alpha * 0.5})`;
+          sc.lineWidth = 8.5;
+          sc.beginPath();
+          sc.moveTo(car.lastLeftWheelX, car.lastLeftWheelY);
+          sc.lineTo(lx, ly);
+          sc.moveTo(car.lastRightWheelX, car.lastRightWheelY);
+          sc.lineTo(rx, ry);
+          sc.stroke();
+        }
+        sc.strokeStyle = `rgba(28, 22, 18, ${alpha})`;
+        sc.lineWidth = 4.5;
         sc.beginPath();
         sc.moveTo(car.lastLeftWheelX, car.lastLeftWheelY);
         sc.lineTo(lx, ly);
@@ -1693,31 +2006,29 @@ export class DriftWreckEngine {
         sc.stroke();
       }
 
-      // Kick up thick gray/white tire smoke & dusty dirt clouds
-      if (Math.random() < (car.drifting ? 0.72 : 0.3)) {
+      if (Math.random() < (car.drifting ? 0.7 : 0.3)) {
         const driftSide = Math.random() > 0.5 ? { x: lx, y: ly } : { x: rx, y: ry };
         this.spawnTireSmoke(
           driftSide.x,
           driftSide.y,
-          -car.vx * 0.14 + (Math.random() - 0.5) * 32,
-          -car.vy * 0.14 + (Math.random() - 0.5) * 32,
+          -car.vx * 0.14 + (Math.random() - 0.5) * 30,
+          -car.vy * 0.14 + (Math.random() - 0.5) * 30,
           car.driftIntensity || 0.4
         );
       }
-      if (Math.random() < 0.65) {
+      if (Math.random() < 0.6) {
         this.spawnDust(
           lx + (Math.random() - 0.5) * 6,
           ly + (Math.random() - 0.5) * 6,
-          -car.vx * 0.18 + (Math.random() - 0.5) * 40,
-          -car.vy * 0.18 + (Math.random() - 0.5) * 40,
-          6 + Math.random() * 6,
-          0.38
+          -car.vx * 0.18 + (Math.random() - 0.5) * 36,
+          -car.vy * 0.18 + (Math.random() - 0.5) * 36,
+          6 + Math.random() * 5,
+          0.34
         );
       }
-    } else if (Math.hypot(car.vx, car.vy) > 135 && Math.random() < 0.28) {
-      // Regular dusty track rooster-tails even when cruising fast
+    } else if (Math.hypot(car.vx, car.vy) > 135 && Math.random() < 0.24) {
       const side = Math.random() > 0.5 ? { x: lx, y: ly } : { x: rx, y: ry };
-      this.spawnDust(side.x, side.y, -car.vx * 0.1, -car.vy * 0.1, 5 + Math.random() * 5, 0.26);
+      this.spawnDust(side.x, side.y, -car.vx * 0.1, -car.vy * 0.1, 5 + Math.random() * 4, 0.22);
     }
 
     car.lastLeftWheelX = lx;
@@ -1726,7 +2037,6 @@ export class DriftWreckEngine {
     car.lastRightWheelY = ry;
     car.hasPrevWheels = true;
 
-    // Turbo Ram exhaust fire!
     if (car.isBoosting) {
       const exX = car.x - cos * 30;
       const exY = car.y - sin * 30;
@@ -1748,19 +2058,16 @@ export class DriftWreckEngine {
       });
     }
 
-    // Damage smoke below 50% HP, engine flames below 25% HP!
     const hpRatio = car.hp / car.maxHp;
     if (hpRatio < 0.5) {
       car.smokeAcc += dt;
-      const interval = hpRatio < 0.25 ? 0.08 : 0.16;
-      if (car.smokeAcc >= interval) {
+      if (car.smokeAcc >= (hpRatio < 0.25 ? 0.08 : 0.16)) {
         car.smokeAcc = 0;
         const hoodX = car.x + cos * 16;
         const hoodY = car.y + sin * 16;
         this.spawnEngineSmoke(hoodX, hoodY, hpRatio < 0.32);
-        // Oil drip on dirt
         if (Math.random() < 0.25) {
-          this.skidCtx.fillStyle = 'rgba(28, 22, 16, 0.26)';
+          this.skidCtx.fillStyle = 'rgba(28, 22, 16, 0.24)';
           this.skidCtx.beginPath();
           this.skidCtx.arc(car.x, car.y, 2.5 + Math.random() * 2.5, 0, Math.PI * 2);
           this.skidCtx.fill();
@@ -1803,16 +2110,24 @@ export class DriftWreckEngine {
       b.vy *= Math.exp(-4.2 * dt);
       b.angVel *= Math.exp(-4.5 * dt);
 
-      // Keep inside wall
-      const wall = arenaWallInfo(b.x, b.y);
-      if (wall.dist > -22) {
-        b.x -= wall.nx * (wall.dist + 22);
-        b.y -= wall.ny * (wall.dist + 22);
-        b.vx *= -0.35;
-        b.vy *= -0.35;
+      if (this.mode === 'race') {
+        const outer = raceOuterWallInfo(b.x, b.y);
+        if (outer.dist > -22) {
+          b.x -= outer.nx * (outer.dist + 22);
+          b.y -= outer.ny * (outer.dist + 22);
+          b.vx *= -0.35;
+          b.vy *= -0.35;
+        }
+      } else {
+        const wall = arenaWallInfo(b.x, b.y);
+        if (wall.dist > -22) {
+          b.x -= wall.nx * (wall.dist + 22);
+          b.y -= wall.ny * (wall.dist + 22);
+          b.vx *= -0.35;
+          b.vy *= -0.35;
+        }
       }
 
-      // Cars knock hay bales flying & burst loose straw!
       for (const car of this.cars) {
         if (!car.alive) continue;
         const dx = b.x - car.x;
@@ -1872,35 +2187,43 @@ export class DriftWreckEngine {
   }
 
   private updateCamera(dt: number): void {
+    const world = this.getActiveWorld();
     const isPortrait = this.viewH > this.viewW;
-    // Dynamic zoom so both phone and desktop have generous sightlines
-    const fitW = this.viewW / 1080;
+    const fitW = this.viewW / 1180;
     const fitH = this.viewH / 760;
-    let targetZoom = this.phase === 'title'
-      ? Math.max(0.46, Math.min(this.viewW / 1450, this.viewH / 980))
-      : isPortrait
-      ? clamp(fitW * 1.48, 0.56, 0.85)
-      : clamp(Math.min(fitW, fitH) * 1.06, 0.66, 1.05);
+
+    let targetZoom =
+      this.phase === 'title'
+        ? this.mode === 'race'
+          ? clamp(Math.min(this.viewW / 1150, this.viewH / 680), 0.56, 0.92)
+          : Math.max(0.46, Math.min(this.viewW / 1450, this.viewH / 980))
+        : this.mode === 'race'
+        ? isPortrait
+          ? clamp(fitW * 1.15, 0.48, 0.72)
+          : clamp(Math.min(fitW, fitH) * 0.9, 0.62, 0.92)
+        : isPortrait
+        ? clamp(fitW * 1.48, 0.56, 0.85)
+        : clamp(Math.min(fitW, fitH) * 1.04, 0.66, 1.04);
 
     const player = this.getPlayer();
-    let tx = CENTER_X;
-    let ty = CENTER_Y;
+    let tx = world.cx;
+    let ty = world.cy;
 
     if (this.phase !== 'title' && player) {
-      // Smooth velocity lookahead
-      const lookX = player.alive ? clamp(player.vx * 0.24, -110, 110) : 0;
-      const lookY = player.alive ? clamp(player.vy * 0.24, -90, 90) : 0;
+      const lookScale = this.mode === 'race' ? 0.34 : 0.24;
+      const maxLookX = this.mode === 'race' ? 190 : 110;
+      const maxLookY = this.mode === 'race' ? 130 : 90;
+      const lookX = player.alive ? clamp(player.vx * lookScale, -maxLookX, maxLookX) : 0;
+      const lookY = player.alive ? clamp(player.vy * lookScale, -maxLookY, maxLookY) : 0;
       tx = player.x + lookX;
       ty = player.y + lookY;
-      // Offset slightly on mobile so car rests cleanly above touch pedals
       if (this.isTouchLayout) {
-        ty += isPortrait ? 68 : 26;
+        ty += isPortrait ? 64 : 18;
       }
       if (player.isBoosting) {
         targetZoom *= 0.96;
       }
     } else {
-      // Title screen: gentle sweeping pan tracking the action cluster
       const alive = this.cars.filter((c) => c.alive);
       if (alive.length > 0) {
         let sx = 0;
@@ -1909,16 +2232,15 @@ export class DriftWreckEngine {
           sx += c.x;
           sy += c.y;
         }
-        tx = lerp(CENTER_X, sx / alive.length, 0.32);
-        ty = lerp(CENTER_Y, sy / alive.length, 0.32);
+        tx = this.mode === 'race' ? sx / alive.length : lerp(world.cx, sx / alive.length, 0.32);
+        ty = this.mode === 'race' ? sy / alive.length : lerp(world.cy, sy / alive.length, 0.32);
       }
     }
 
-    // Clamp camera softly so outer desert edge isn't overly exposed
-    const maxOffsetX = Math.max(0, (WORLD_W - this.viewW / targetZoom) * 0.5 + 30);
-    const maxOffsetY = Math.max(0, (WORLD_H - this.viewH / targetZoom) * 0.5 + 30);
-    tx = clamp(tx, CENTER_X - maxOffsetX, CENTER_X + maxOffsetX);
-    ty = clamp(ty, CENTER_Y - maxOffsetY, CENTER_Y + maxOffsetY);
+    const maxOffsetX = Math.max(0, (world.w - this.viewW / targetZoom) * 0.5 + 30);
+    const maxOffsetY = Math.max(0, (world.h - this.viewH / targetZoom) * 0.5 + 30);
+    tx = clamp(tx, world.cx - maxOffsetX, world.cx + maxOffsetX);
+    ty = clamp(ty, world.cy - maxOffsetY, world.cy + maxOffsetY);
 
     this.camX = lerp(this.camX, tx, dt * 6.5);
     this.camY = lerp(this.camY, ty, dt * 6.5);
@@ -1927,13 +2249,13 @@ export class DriftWreckEngine {
 
   private render(): void {
     const ctx = this.ctx;
+    const world = this.getActiveWorld();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
-    // Outer dusty fallback backdrop
     ctx.fillStyle = '#4c3c2b';
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // Apply camera transform + screen shake
+    // Subtle damped screen shake
     const sx = (Math.random() - 0.5) * this.shakeMag * 2;
     const sy = (Math.random() - 0.5) * this.shakeMag * 2;
 
@@ -1942,77 +2264,103 @@ export class DriftWreckEngine {
     ctx.scale(this.camZoom, this.camZoom);
     ctx.translate(-this.camX, -this.camY);
 
-    // 1. Pre-rendered gritty dirt arena & bleachers
-    ctx.drawImage(this.bgCanvas, 0, 0);
-
-    // 2. Persistent tire skid marks, oil drips, and scorch craters
+    ctx.drawImage(world.bg, 0, 0);
     ctx.drawImage(this.skidCanvas, 0, 0);
 
-    // 3. Hay bales (low ground props)
-    for (const b of this.hayBales) {
-      this.drawHayBale(ctx, b);
-    }
-
-    // 4. Power-ups
-    for (const pu of this.powerUps) {
-      this.drawPowerUp(ctx, pu);
-    }
-
-    // 5. Tire stack barriers
-    for (const t of this.tireStacks) {
-      this.drawTireStack(ctx, t);
-    }
-
-    // 6. Wrecked cars underneath active cars
-    for (const c of this.cars) {
-      if (!c.alive) this.drawCar(ctx, c);
-    }
-
-    // 7. Ground-level dust & tire smoke particles
+    for (const b of this.hayBales) this.drawHayBale(ctx, b);
+    for (const pu of this.powerUps) this.drawPowerUp(ctx, pu);
+    for (const t of this.tireStacks) this.drawTireStack(ctx, t);
+    for (const c of this.cars) if (!c.alive) this.drawCar(ctx, c);
     this.drawParticlesByLayer(ctx, 'low');
-
-    // 8. Live muscle cars
-    for (const c of this.cars) {
-      if (c.alive) this.drawCar(ctx, c);
-    }
-
-    // 9. Upper-layer fire, sparks, debris, shockwave rings, heavy smoke
+    for (const c of this.cars) if (c.alive) this.drawCar(ctx, c);
     this.drawParticlesByLayer(ctx, 'high');
-
-    // 10. Floating impact & drift popups
     this.drawPopups(ctx);
 
     ctx.restore();
 
-    // 11. Warm dusty golden-hour edge vignette (no dark sci-fi tint)
+    // Warm golden-hour vignette
     const vig = ctx.createRadialGradient(
       this.viewW * 0.45,
       this.viewH * 0.45,
-      Math.min(this.viewW, this.viewH) * 0.34,
+      Math.min(this.viewW, this.viewH) * 0.36,
       this.viewW * 0.5,
       this.viewH * 0.5,
-      Math.max(this.viewW, this.viewH) * 0.78
+      Math.max(this.viewW, this.viewH) * 0.8
     );
     vig.addColorStop(0, 'rgba(255, 200, 120, 0)');
-    vig.addColorStop(0.75, 'rgba(62, 42, 24, 0.14)');
-    vig.addColorStop(1, 'rgba(38, 25, 14, 0.48)');
+    vig.addColorStop(0.75, 'rgba(62, 42, 24, 0.12)');
+    vig.addColorStop(1, 'rgba(38, 25, 14, 0.42)');
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, this.viewW, this.viewH);
 
-    // 12. Subtle off-screen enemy direction arrows during gameplay
     if (this.phase === 'playing') {
-      this.drawOffscreenIndicators(ctx);
+      if (this.mode === 'race') {
+        this.drawRaceMinimap(ctx);
+      } else {
+        this.drawOffscreenIndicators(ctx);
+      }
     }
   }
 
+  private drawRaceMinimap(ctx: CanvasRenderingContext2D): void {
+    const mw = this.isTouchLayout ? 116 : 156;
+    const mh = mw * (RACE_WORLD_H / RACE_WORLD_W);
+    const x = this.isTouchLayout ? (this.viewW - mw) / 2 : 18;
+    const y = this.isTouchLayout ? 68 : this.viewH - mh - 20;
+    const scaleX = mw / RACE_WORLD_W;
+    const scaleY = mh / RACE_WORLD_H;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(26, 19, 13, 0.72)';
+    ctx.strokeStyle = 'rgba(138, 112, 82, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(0, 0, mw, mh, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Draw simplified track loop
+    ctx.beginPath();
+    RACE_WAYPOINTS.forEach((wp, i) => {
+      const px = wp.x * scaleX;
+      const py = wp.y * scaleY;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(218, 200, 170, 0.45)';
+    ctx.lineWidth = this.isTouchLayout ? 7 : 10;
+    ctx.stroke();
+
+    // Start line tick
+    ctx.fillStyle = '#F5EFE2';
+    ctx.fillRect(RACE_CX * scaleX - 1.5, (RACE_CY + INNER_HH) * scaleY, 3, (OUTER_HH - INNER_HH) * scaleY);
+
+    // Draw cars on minimap
+    for (const car of this.cars) {
+      if (!car.alive) continue;
+      ctx.fillStyle = car.isPlayer ? '#F5C451' : car.livery.body;
+      ctx.strokeStyle = '#140F0B';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(car.x * scaleX, car.y * scaleY, car.isPlayer ? 4.2 : 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+    void INNER_HW;
+    void INNER_R;
+    void OUTER_HW;
+    void OUTER_R;
+  }
+
   private drawTireStack(ctx: CanvasRenderingContext2D, t: TireStack): void {
-    // Sunset shadow
     ctx.fillStyle = 'rgba(28, 17, 8, 0.38)';
     ctx.beginPath();
     ctx.arc(t.x + 7, t.y + 9, t.radius + 2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Draw stacked rings slight offset up-left for height feel
     for (let i = 0; i < t.height; i++) {
       const ox = t.x - i * 1.4;
       const oy = t.y - i * 2.2;
@@ -2020,21 +2368,15 @@ export class DriftWreckEngine {
       ctx.beginPath();
       ctx.arc(ox, oy, t.radius, 0, Math.PI * 2);
       ctx.fill();
-
-      // Dusty tire tread shoulder
       ctx.strokeStyle = i === t.height - 1 ? '#45403B' : '#2E2A26';
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.arc(ox, oy, t.radius - 3.5, 0, Math.PI * 2);
       ctx.stroke();
-
-      // Inner hollow rim hole
       ctx.fillStyle = '#4A3929';
       ctx.beginPath();
       ctx.arc(ox, oy, t.radius * 0.42, 0, Math.PI * 2);
       ctx.fill();
-
-      // Painted safety highlight on tall center stacks
       if (i === t.height - 1 && t.radius >= 26) {
         ctx.strokeStyle = '#C9BFA9';
         ctx.lineWidth = 2.5;
@@ -2051,20 +2393,12 @@ export class DriftWreckEngine {
     ctx.save();
     ctx.translate(b.x, b.y);
     ctx.rotate(b.angle);
-
-    // Shadow
     ctx.fillStyle = 'rgba(30, 19, 8, 0.34)';
     ctx.fillRect(-b.w / 2 + 5, -b.h / 2 + 6, b.w, b.h);
-
-    // Bale body
     ctx.fillStyle = '#C9A24E';
     ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h);
-
-    // Top sun-bleached highlight
     ctx.fillStyle = '#DBBA6B';
     ctx.fillRect(-b.w / 2 + 2, -b.h / 2 + 2, b.w - 4, b.h * 0.55);
-
-    // Straw texture lines
     ctx.strokeStyle = 'rgba(132, 92, 32, 0.45)';
     ctx.lineWidth = 1.4;
     for (let i = -b.w / 2 + 6; i < b.w / 2 - 4; i += 7) {
@@ -2073,8 +2407,6 @@ export class DriftWreckEngine {
       ctx.lineTo(i + 2, b.h / 2 - 2);
       ctx.stroke();
     }
-
-    // Twine binding straps
     ctx.strokeStyle = '#6E502B';
     ctx.lineWidth = 2.4;
     ctx.beginPath();
@@ -2083,11 +2415,9 @@ export class DriftWreckEngine {
     ctx.moveTo(b.w * 0.28, -b.h / 2);
     ctx.lineTo(b.w * 0.28, b.h / 2);
     ctx.stroke();
-
     ctx.strokeStyle = '#876329';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(-b.w / 2, -b.h / 2, b.w, b.h);
-
     ctx.restore();
   }
 
@@ -2100,7 +2430,6 @@ export class DriftWreckEngine {
     ctx.globalAlpha = expireFade;
     ctx.translate(pu.x, pu.y);
 
-    // Ground shadow
     ctx.fillStyle = 'rgba(28, 17, 8, 0.36)';
     ctx.beginPath();
     ctx.ellipse(4, 6, 18, 15, 0, 0, Math.PI * 2);
@@ -2109,7 +2438,6 @@ export class DriftWreckEngine {
     ctx.translate(0, bob);
     ctx.scale(scale, scale);
 
-    // Painted vintage ground crate badge (no neon glow!)
     const ringColor = pu.type === 'repair' ? '#4C8A44' : pu.type === 'bumper' ? '#B98A28' : '#C44729';
     ctx.fillStyle = '#2B241E';
     ctx.beginPath();
@@ -2126,12 +2454,10 @@ export class DriftWreckEngine {
     ctx.fill();
 
     if (pu.type === 'repair') {
-      // Bold green repair cross + tiny wrench silhouette
       ctx.fillStyle = '#3C7A35';
       ctx.fillRect(-3.5, -8.5, 7, 17);
       ctx.fillRect(-8.5, -3.5, 17, 7);
     } else if (pu.type === 'bumper') {
-      // Heavy steel bullbar shield icon
       ctx.fillStyle = '#3B3632';
       ctx.beginPath();
       ctx.moveTo(0, -9);
@@ -2153,7 +2479,6 @@ export class DriftWreckEngine {
       ctx.closePath();
       ctx.fill();
     } else {
-      // Vintage red/amber Nitro Jerrycan
       ctx.fillStyle = '#B83622';
       ctx.fillRect(-6.5, -5.5, 13, 13.5);
       ctx.fillStyle = '#2B241E';
@@ -2167,7 +2492,6 @@ export class DriftWreckEngine {
       ctx.lineTo(-3.5, 5);
       ctx.stroke();
     }
-
     ctx.restore();
   }
 
@@ -2176,10 +2500,9 @@ export class DriftWreckEngine {
     ctx.translate(car.x, car.y);
     ctx.rotate(car.alive ? car.angle : car.wreckAngle);
 
-    const hl = car.length / 2; // 29
-    const hw = car.width / 2; // 15
+    const hl = car.length / 2;
+    const hw = car.width / 2;
 
-    // Directional sunset shadow offset (rotated back into world offset)
     ctx.save();
     ctx.rotate(-(car.alive ? car.angle : car.wreckAngle));
     ctx.translate(6, 8);
@@ -2190,7 +2513,6 @@ export class DriftWreckEngine {
     ctx.fill();
     ctx.restore();
 
-    // Heavy Bumper bullbar aura indicator (subtle brass ring on floor, no neon!)
     if (car.alive && car.shieldTimer > 0) {
       const pulse = car.shieldTimer < 2.5 ? 0.4 + Math.abs(Math.sin(this.elapsedTime * 14)) * 0.5 : 0.78;
       ctx.strokeStyle = `rgba(224, 178, 72, ${pulse})`;
@@ -2200,7 +2522,6 @@ export class DriftWreckEngine {
       ctx.stroke();
     }
 
-    // 4 rubber wheels (front pair pivots with steering!)
     const drawWheel = (wx: number, wy: number, angle: number) => {
       ctx.save();
       ctx.translate(wx, wy);
@@ -2216,32 +2537,25 @@ export class DriftWreckEngine {
     drawWheel(-16, -hw - 1.2, 0);
     drawWheel(-16, hw + 1.2, 0);
 
-    // Main weathered muscle car chassis body
     const bodyColor = !car.alive ? '#2D2723' : car.hitFlash > 0.2 ? '#F5E7CE' : car.livery.body;
     const roofColor = !car.alive ? '#211C19' : car.hitFlash > 0.2 ? '#F5E7CE' : car.livery.roof;
     const hoodColor = !car.alive ? '#241F1B' : car.hitFlash > 0.2 ? '#F5E7CE' : car.livery.hood;
 
-    // Steel bumpers
     ctx.fillStyle = !car.alive ? '#38302B' : '#969086';
     ctx.fillRect(hl - 2, -hw + 1, 5, car.width - 2);
     ctx.fillRect(-hl - 3, -hw + 1, 5, car.width - 2);
 
-    // Main hull
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
     ctx.roundRect(-hl, -hw, car.length, car.width, 5);
     ctx.fill();
-
-    // Subtle dark trim border
     ctx.strokeStyle = '#1F1A16';
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Hood panel
     ctx.fillStyle = hoodColor;
     ctx.fillRect(4, -hw + 2.5, hl - 7, car.width - 5);
 
-    // Livery stripes & markings
     if (car.alive && car.hitFlash <= 0.2) {
       const st = car.livery.stripe;
       ctx.fillStyle = st;
@@ -2272,7 +2586,6 @@ export class DriftWreckEngine {
       }
     }
 
-    // Windshields (dark smoked glass with diagonal dust glare)
     ctx.fillStyle = !car.alive ? '#1A1614' : '#263038';
     ctx.beginPath();
     ctx.roundRect(-2, -hw + 3.5, 9.5, car.width - 7, 2);
@@ -2281,7 +2594,6 @@ export class DriftWreckEngine {
     ctx.roundRect(-19.5, -hw + 4, 6.5, car.width - 8, 2);
     ctx.fill();
 
-    // Roof cabin
     ctx.fillStyle = roofColor;
     ctx.beginPath();
     ctx.roundRect(-14, -hw + 4, 15, car.width - 8, 2.5);
@@ -2290,7 +2602,6 @@ export class DriftWreckEngine {
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Painted derby number on roof
     if (car.alive && car.hitFlash <= 0.2) {
       ctx.save();
       ctx.translate(-6.5, 0);
@@ -2303,19 +2614,16 @@ export class DriftWreckEngine {
       ctx.restore();
     }
 
-    // Hood blower scoop on muscle cars (iconic demolition derby look!)
     ctx.fillStyle = !car.alive ? '#1A1614' : '#403B36';
     ctx.fillRect(11, -4.2, 10, 8.4);
     ctx.fillStyle = '#1E1B18';
     ctx.fillRect(19, -3.2, 2.2, 6.4);
 
-    // Subtle sun-lit west highlight along chassis edge
     if (car.alive) {
       ctx.fillStyle = 'rgba(255, 226, 178, 0.16)';
       ctx.fillRect(-hl + 3, -hw + 1, car.length - 6, 3.5);
     }
 
-    // Damage dents & cracks when below 70% HP
     const hpRatio = car.hp / car.maxHp;
     if (hpRatio < 0.7) {
       ctx.strokeStyle = 'rgba(22, 16, 12, 0.7)';
@@ -2333,7 +2641,6 @@ export class DriftWreckEngine {
       ctx.stroke();
     }
 
-    // Heavy riveted steel cowcatcher bumper when Shield power-up active!
     if (car.alive && car.shieldTimer > 0) {
       ctx.fillStyle = '#4B4845';
       ctx.strokeStyle = '#C99E3C';
@@ -2347,7 +2654,6 @@ export class DriftWreckEngine {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      // Diagonal reinforcement ribs
       ctx.strokeStyle = '#8F8A82';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -2358,14 +2664,12 @@ export class DriftWreckEngine {
       ctx.stroke();
     }
 
-    // Headlights (warm golden halogen lenses)
     if (car.alive) {
       ctx.fillStyle = '#EFE0B8';
       ctx.fillRect(hl - 1.5, -hw + 2.5, 2.5, 5);
       ctx.fillRect(hl - 1.5, hw - 7.5, 2.5, 5);
     }
 
-    // Red brake lights (bright glow when braking / drifting / reversing)
     if (car.alive) {
       const lit = car.braking || car.reversing || car.drifting;
       if (lit) {
@@ -2382,7 +2686,6 @@ export class DriftWreckEngine {
 
     ctx.restore();
 
-    // Compact world-space HP bar above damaged cars (clean, no pill clutter)
     if (car.alive && (car.isPlayer || car.hp < car.maxHp)) {
       const barW = car.isPlayer ? 42 : 36;
       const barH = 4.5;
@@ -2398,7 +2701,6 @@ export class DriftWreckEngine {
       ctx.fillRect(bx, by, barW * ratio, barH);
     }
 
-    // Tiny subtle player marker chevron when surrounded in heavy smoke
     if (car.isPlayer && car.alive && this.phase === 'playing') {
       ctx.save();
       ctx.fillStyle = '#F5C451';
@@ -2465,7 +2767,6 @@ export class DriftWreckEngine {
         ctx.arc(0, 0, p.size, 0, Math.PI * 2);
         ctx.stroke();
       }
-
       ctx.restore();
     }
   }
@@ -2498,7 +2799,6 @@ export class DriftWreckEngine {
         ctx.fillStyle = '#F5ECE0';
         ctx.fillText(pop.subtext, 0, 21);
       }
-
       ctx.restore();
     }
   }
@@ -2514,19 +2814,11 @@ export class DriftWreckEngine {
       if (car.isPlayer || !car.alive) continue;
       const sx = (car.x - this.camX) * this.camZoom + this.viewW / 2;
       const sy = (car.y - this.camY) * this.camZoom + this.viewH / 2;
-
-      if (sx > 24 && sx < this.viewW - 24 && sy > topPad && sy < this.viewH - botPad) {
-        continue;
-      }
+      if (sx > 24 && sx < this.viewW - 24 && sy > topPad && sy < this.viewH - botPad) continue;
 
       const ang = Math.atan2(sy - this.viewH / 2, sx - this.viewW / 2);
-      const cos = Math.cos(ang);
-      const sin = Math.sin(ang);
-
-      let ix = this.viewW / 2 + cos * halfW;
-      let iy = this.viewH / 2 + sin * halfH;
-      ix = clamp(ix, pad, this.viewW - pad);
-      iy = clamp(iy, topPad, this.viewH - botPad);
+      const ix = clamp(this.viewW / 2 + Math.cos(ang) * halfW, pad, this.viewW - pad);
+      const iy = clamp(this.viewH / 2 + Math.sin(ang) * halfH, topPad, this.viewH - botPad);
 
       ctx.save();
       ctx.translate(ix, iy);
@@ -2548,9 +2840,10 @@ export class DriftWreckEngine {
 
   private emitHud(): void {
     const player = this.getPlayer();
-    const speedMph = player && player.alive ? Math.round(Math.hypot(player.vx, player.vy) * 0.24) : 0;
+    const speedMph = player && player.alive ? Math.round(Math.hypot(player.vx, player.vy) * 0.25) : 0;
     this.onHudUpdate({
       phase: this.phase,
+      mode: this.mode,
       hp: player ? Math.ceil(player.hp) : 0,
       maxHp: player ? player.maxHp : 100,
       turbo: player ? Math.round(player.turbo) : 0,
@@ -2564,13 +2857,19 @@ export class DriftWreckEngine {
       totalEnemies: BOT_LIVERIES.length,
       wave: this.wave,
       score: this.score,
-      highScore: this.highScore,
+      highScore: this.getActiveHighScore(),
       isNewBest: this.isNewBest,
       kills: this.kills,
       maxCombo: this.maxCombo,
       damageDealt: this.damageDealt,
       speedMph,
       muted: this.sound.isMuted(),
+      lap: player ? Math.min(TOTAL_LAPS, player.lap) : 1,
+      totalLaps: TOTAL_LAPS,
+      position: this.mode === 'race' ? this.getPlayerPosition() : 1,
+      totalRacers: this.cars.length || 7,
+      raceTime: this.raceTime,
+      finishReason: this.finishReason,
     });
   }
 }

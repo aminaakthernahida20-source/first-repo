@@ -127,7 +127,7 @@ export function TouchControls({
         onPointerMove={handleSteerMove}
         onPointerUp={handleSteerUp}
         onPointerCancel={handleSteerUp}
-        className="pointer-events-auto relative flex h-[76px] w-[166px] sm:h-[82px] sm:w-[192px] items-center justify-between overflow-hidden rounded-2xl border border-[#8a7052]/60 bg-[#1e1711]/70 backdrop-blur-[2px] shadow-[0_6px_18px_rgba(0,0,0,0.42)]"
+        className="pointer-events-auto relative flex h-[76px] w-[166px] sm:h-[82px] sm:w-[192px] [@media(max-height:500px)]:h-[64px] [@media(max-height:500px)]:w-[162px] items-center justify-between overflow-hidden rounded-2xl border border-[#8a7052]/60 bg-[#1e1711]/70 backdrop-blur-[2px] shadow-[0_6px_18px_rgba(0,0,0,0.42)]"
         style={{ touchAction: 'none' }}
         aria-label="Steering pad"
       >
@@ -156,7 +156,7 @@ export function TouchControls({
       </div>
 
       {/* Right thumb zone: Boost ring above, Brake/Drift + Gas pedals below */}
-      <div className="pointer-events-auto flex flex-col items-end gap-2.5">
+      <div className="pointer-events-auto flex flex-col items-end gap-2.5 [@media(max-height:500px)]:gap-1.5">
         {/* Turbo Ram button with radial charge indicator */}
         <button
           type="button"
@@ -164,7 +164,7 @@ export function TouchControls({
           onPointerDown={handleBoostDown}
           onPointerUp={handleBoostUp}
           onPointerCancel={handleBoostUp}
-          className={`touch-btn relative flex h-[70px] w-[70px] items-center justify-center rounded-full border-2 shadow-[0_6px_18px_rgba(0,0,0,0.45)] ${
+          className={`touch-btn relative flex h-[70px] w-[70px] [@media(max-height:500px)]:h-[58px] [@media(max-height:500px)]:w-[58px] items-center justify-center rounded-full border-2 shadow-[0_6px_18px_rgba(0,0,0,0.45)] ${
             isBoosting
               ? 'border-[#ffbd52] bg-[#b8431b]/92 text-[#fff4d8]'
               : boostReady
@@ -198,29 +198,29 @@ export function TouchControls({
             />
           </svg>
           <div className="flex flex-col items-center leading-none">
-            <Flame className="h-5 w-5" strokeWidth={2.4} />
-            <span className="font-display mt-0.5 text-[15px] font-black tracking-wide">
+            <Flame className="h-5 w-5 [@media(max-height:500px)]:h-4 [@media(max-height:500px)]:w-4" strokeWidth={2.4} />
+            <span className="font-display mt-0.5 text-[15px] [@media(max-height:500px)]:text-[13px] font-black tracking-wide">
               RAM
             </span>
           </div>
         </button>
 
         {/* Pedals row */}
-        <div className="flex items-end gap-2.5">
+        <div className="flex items-end gap-2.5 [@media(max-height:500px)]:gap-2">
           <button
             type="button"
             data-active={brakeActive}
             onPointerDown={handleBrakeDown}
             onPointerUp={handleBrakeUp}
             onPointerCancel={handleBrakeUp}
-            className={`touch-btn flex h-[62px] w-[66px] flex-col items-center justify-center rounded-xl border text-center shadow-[0_6px_16px_rgba(0,0,0,0.42)] ${
+            className={`touch-btn flex h-[62px] w-[66px] [@media(max-height:500px)]:h-[52px] [@media(max-height:500px)]:w-[58px] flex-col items-center justify-center rounded-xl border text-center shadow-[0_6px_16px_rgba(0,0,0,0.42)] ${
               brakeActive
                 ? 'border-[#d6543e] bg-[#9c2f21]/88 text-[#fff0e6]'
                 : 'border-[#8a7052]/60 bg-[#1e1711]/72 text-[#e8d9c0]/90'
             }`}
             aria-label="Brake and drift"
           >
-            <span className="font-display text-lg font-extrabold leading-none tracking-wide">
+            <span className="font-display text-lg [@media(max-height:500px)]:text-base font-extrabold leading-none tracking-wide">
               BRK
             </span>
             <span className="mt-0.5 text-[10px] font-semibold tracking-wider text-[#d9c8ae]/70">
@@ -234,14 +234,14 @@ export function TouchControls({
             onPointerDown={handleGasDown}
             onPointerUp={handleGasUp}
             onPointerCancel={handleGasUp}
-            className={`touch-btn flex h-[78px] w-[82px] flex-col items-center justify-center rounded-2xl border-2 text-center shadow-[0_6px_18px_rgba(0,0,0,0.46)] ${
+            className={`touch-btn flex h-[78px] w-[82px] [@media(max-height:500px)]:h-[64px] [@media(max-height:500px)]:w-[74px] flex-col items-center justify-center rounded-2xl border-2 text-center shadow-[0_6px_18px_rgba(0,0,0,0.46)] ${
               gasActive
                 ? 'border-[#f0ab4a] bg-[#bf6022]/90 text-[#fff5e2]'
                 : 'border-[#a68358]/75 bg-[#292017]/80 text-[#f3e6cf]'
             }`}
             aria-label="Gas pedal"
           >
-            <span className="font-display text-2xl font-black leading-none tracking-wide">
+            <span className="font-display text-2xl [@media(max-height:500px)]:text-xl font-black leading-none tracking-wide">
               GAS
             </span>
             <span className="mt-1 h-1 w-9 rounded-sm bg-current opacity-40" />

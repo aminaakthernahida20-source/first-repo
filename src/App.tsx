@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, Shield, Trophy, Volume2, VolumeX, Flame } from 'lucide-react';
+import { Flag, RotateCcw, Shield, Trophy, Volume2, VolumeX, Flame } from 'lucide-react';
 import { DriftWreckEngine } from './game/engine';
-import type { HudSnapshot, InputState } from './game/types';
+import type { GameMode, HudSnapshot, InputState } from './game/types';
 import { TouchControls } from './components/TouchControls';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
+  mode: 'derby',
   hp: 100,
   maxHp: 100,
   turbo: 55,
@@ -26,7 +27,27 @@ const INITIAL_HUD: HudSnapshot = {
   damageDealt: 0,
   speedMph: 0,
   muted: false,
+  lap: 1,
+  totalLaps: 3,
+  position: 1,
+  totalRacers: 7,
+  raceTime: 0,
+  finishReason: null,
 };
+
+function formatOrdinal(n: number): string {
+  if (n === 1) return '1ST';
+  if (n === 2) return '2ND';
+  if (n === 3) return '3RD';
+  return `${n}TH`;
+}
+
+function formatTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const d = Math.floor((sec % 1) * 10);
+  return `${m}:${String(s).padStart(2, '0')}.${d}`;
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -34,7 +55,6 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
 
-  // Detect phone/tablet/touch environment for ergonomic on-screen pedals
   useEffect(() => {
     const checkTouch = () => {
       const coarse = window.matchMedia('(pointer: coarse)').matches;
@@ -49,7 +69,6 @@ export default function App() {
     return () => window.removeEventListener('resize', checkTouch);
   }, []);
 
-  // Initialize HTML5 Canvas game engine
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -68,7 +87,6 @@ export default function App() {
     };
   }, []);
 
-  // Keyboard controls (WASD / Arrow keys / Spacebar / Shift / R / M)
   useEffect(() => {
     const keys = new Set<string>();
 
@@ -110,7 +128,6 @@ export default function App() {
         engineRef.current?.startNewGame();
         return;
       }
-
       if (
         (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') &&
         !e.repeat
@@ -142,6 +159,17 @@ export default function App() {
     };
   }, [hud.phase]);
 
+  const tryLockLandscape = () => {
+    try {
+      const ori = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+      if (ori && typeof ori.lock === 'function') {
+        ori.lock('landscape').catch(() => {});
+      }
+    } catch {
+      // ignore unsupported orientation lock
+    }
+  };
+
   const handleTouchInput = useCallback((partial: Partial<InputState>) => {
     engineRef.current?.setInput(partial);
   }, []);
@@ -154,11 +182,18 @@ export default function App() {
     engineRef.current?.sound.unlock();
   }, []);
 
-  const handleStart = () => {
-    engineRef.current?.startNewGame();
+  const handleSelectMode = (nextMode: GameMode) => {
+    engineRef.current?.sound.unlock();
+    engineRef.current?.setMode(nextMode);
+  };
+
+  const handleStart = (forcedMode?: GameMode) => {
+    tryLockLandscape();
+    engineRef.current?.startNewGame(forcedMode);
   };
 
   const handleNextWave = () => {
+    tryLockLandscape();
     engineRef.current?.startNextWave();
   };
 
@@ -170,16 +205,26 @@ export default function App() {
   const turboPct = Math.max(0, Math.min(100, (hud.turbo / hud.maxTurbo) * 100));
   const turboReady = hud.turbo >= 24;
 
+  const endTitle =
+    hud.phase === 'gameover'
+      ? 'WRECKED'
+      : hud.mode === 'race'
+      ? hud.finishReason === 'ko_all'
+        ? 'ALL RIVALS KO'
+        : hud.finishReason === 'finished_first'
+        ? '1ST PLACE'
+        : `${formatOrdinal(hud.position)} PLACE`
+      : 'ARENA CLEARED';
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#2b2118] text-[#f3eadb]">
-      {/* Full-viewport 60fps HTML5 game canvas */}
       <canvas
         ref={canvasRef}
         className="block h-full w-full"
         style={{ touchAction: 'none' }}
       />
 
-      {/* Audio toggle (always accessible, 44x44 touch hitbox) */}
+      {/* Audio toggle */}
       <button
         type="button"
         onClick={handleToggleMute}
@@ -190,7 +235,7 @@ export default function App() {
         {hud.muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
       </button>
 
-      {/* ACTIVE PLAY HUD — compact rugged top bar (<= 64px on mobile) */}
+      {/* ACTIVE PLAY HUD */}
       {hud.phase === 'playing' && (
         <header
           className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-2 px-3 pr-14 sm:px-5 sm:pr-16"
@@ -198,7 +243,6 @@ export default function App() {
         >
           {/* Left: HP & Turbo/Ram gauges */}
           <div className="flex flex-col gap-1.5 rounded-lg border border-[#6e5841]/65 bg-[#1e1711]/78 px-2.5 py-1.5 sm:px-3 sm:py-2 min-w-[144px] sm:min-w-[196px]">
-            {/* HP bar */}
             <div className="flex items-center gap-2">
               <span className="font-display w-9 text-xs font-bold tracking-wider text-[#d9c7ab]">
                 HP
@@ -216,7 +260,6 @@ export default function App() {
               </span>
             </div>
 
-            {/* Turbo / Ram bar */}
             <div className="flex items-center gap-2">
               <span className="font-display flex w-9 items-center gap-0.5 text-xs font-bold tracking-wider text-[#e8a84b]">
                 <Flame className="h-3 w-3 shrink-0" />
@@ -233,7 +276,6 @@ export default function App() {
                   }`}
                   style={{ width: `${turboPct}%` }}
                 />
-                {/* Ready threshold tick */}
                 <div className="absolute inset-y-0 left-[24%] w-px bg-[#f4ead9]/45" />
               </div>
               <span className="font-display tabular-nums w-7 text-right text-sm font-extrabold leading-none text-[#f0ba60]">
@@ -249,38 +291,79 @@ export default function App() {
             )}
           </div>
 
-          {/* Right: Wave, Cars Left, Combo & Score */}
+          {/* Right: Mode stats (Race Position/Lap OR Derby Left/Wave) + Score */}
           <div className="flex flex-col items-end gap-1 rounded-lg border border-[#6e5841]/65 bg-[#1e1711]/78 px-2.5 py-1.5 sm:px-3.5 sm:py-2">
             <div className="flex items-baseline gap-2.5 sm:gap-4">
-              <div className="text-right">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
-                  Left
-                </div>
-                <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
-                  {hud.carsRemaining}
-                </div>
-              </div>
-              <div className="h-6 w-px bg-[#5c4936]/70" />
-              <div className="hidden sm:block text-right">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
-                  Wave
-                </div>
-                <div className="font-display tabular-nums text-2xl font-black leading-none text-[#e8b458]">
-                  {hud.wave}
-                </div>
-              </div>
-              <div className="hidden sm:block h-6 w-px bg-[#5c4936]/70" />
-              <div className="text-right">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
-                  Score
-                </div>
-                <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
-                  {hud.score.toLocaleString()}
-                </div>
-              </div>
+              {hud.mode === 'race' ? (
+                <>
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Pos
+                    </div>
+                    <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#e8b458]">
+                      {formatOrdinal(hud.position)}
+                    </div>
+                  </div>
+                  <div className="h-6 w-px bg-[#5c4936]/70" />
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Lap
+                    </div>
+                    <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
+                      {hud.lap}/{hud.totalLaps}
+                    </div>
+                  </div>
+                  <div className="hidden sm:block h-6 w-px bg-[#5c4936]/70" />
+                  <div className="hidden sm:block text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Time
+                    </div>
+                    <div className="font-display tabular-nums text-2xl font-black leading-none text-[#f4ead9]">
+                      {formatTime(hud.raceTime)}
+                    </div>
+                  </div>
+                  <div className="h-6 w-px bg-[#5c4936]/70" />
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      KO
+                    </div>
+                    <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
+                      {hud.kills}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Left
+                    </div>
+                    <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
+                      {hud.carsRemaining}
+                    </div>
+                  </div>
+                  <div className="h-6 w-px bg-[#5c4936]/70" />
+                  <div className="hidden sm:block text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Wave
+                    </div>
+                    <div className="font-display tabular-nums text-2xl font-black leading-none text-[#e8b458]">
+                      {hud.wave}
+                    </div>
+                  </div>
+                  <div className="hidden sm:block h-6 w-px bg-[#5c4936]/70" />
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#cbb799]">
+                      Score
+                    </div>
+                    <div className="font-display tabular-nums text-xl sm:text-2xl font-black leading-none text-[#f4ead9]">
+                      {hud.score.toLocaleString()}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
 
-            {/* Drift multiplier indicator with smooth decay bar */}
             {hud.multiplier > 1 && (
               <div className="flex items-center gap-2 pt-0.5">
                 <span className="font-display text-sm font-black tracking-wide text-[#f2be4c]">
@@ -298,14 +381,14 @@ export default function App() {
         </header>
       )}
 
-      {/* Subtle desktop key legend when playing without touch */}
+      {/* Subtle desktop controls legend */}
       {hud.phase === 'playing' && !isTouchDevice && (
         <div className="pointer-events-none fixed bottom-3 left-1/2 z-20 -translate-x-1/2 text-xs font-semibold tracking-wide text-[#efe2cb]/75 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
           WASD / Arrows Drive &middot; Space Boost Ram &middot; Down Brake Drift
         </div>
       )}
 
-      {/* ERGONOMIC MOBILE / TOUCH CONTROLS */}
+      {/* Touch Controls */}
       {hud.phase === 'playing' && isTouchDevice && (
         <TouchControls
           turbo={hud.turbo}
@@ -317,33 +400,60 @@ export default function App() {
         />
       )}
 
-      {/* TITLE OVERLAY over live AI demolition battle */}
+      {/* TITLE OVERLAY over live AI demolition or race demo */}
       {hud.phase === 'title' && (
-        <div className="fixed inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-[#21170e]/50 via-[#1d140c]/42 to-[#1c130b]/72 px-6 text-center">
+        <div className="fixed inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-[#21170e]/50 via-[#1d140c]/42 to-[#1c130b]/74 px-6 text-center">
           <div className="flex max-w-xl flex-col items-center">
-            <h1 className="font-display text-[clamp(3.6rem,11vw,6.8rem)] font-black leading-[0.86] tracking-[0.02em] text-[#f5ebd9] drop-shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
+            <h1 className="font-display text-[clamp(3.3rem,10.5vw,6.6rem)] font-black leading-[0.86] tracking-[0.02em] text-[#f5ebd9] drop-shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
               DRIFT <span className="text-[#e2832e]">&amp;</span> WRECK
             </h1>
-            <p className="mt-3 text-sm sm:text-base font-semibold tracking-[0.16em] uppercase text-[#e7d6ba] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
-              Dirt Arena Demolition Derby
+            <p className="mt-2.5 text-xs sm:text-sm font-semibold tracking-[0.16em] uppercase text-[#e7d6ba] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+              {hud.mode === 'race' ? 'Wide Runway Combat Racing' : 'Dirt Arena Demolition Derby'}
             </p>
+
+            {/* Clean interactive mode selector */}
+            <div className="mt-5 flex items-center gap-1 rounded-xl border border-[#8a6f50]/70 bg-[#1e1711]/82 p-1 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
+              <button
+                type="button"
+                onClick={() => handleSelectMode('derby')}
+                className={`min-h-[42px] rounded-lg px-5 font-display text-xl font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
+                  hud.mode === 'derby'
+                    ? 'bg-[#c45620] text-[#fff6e5]'
+                    : 'text-[#d8c6aa] hover:text-[#f5ebd9]'
+                }`}
+              >
+                DERBY
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectMode('race')}
+                className={`flex min-h-[42px] items-center gap-1.5 rounded-lg px-5 font-display text-xl font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
+                  hud.mode === 'race'
+                    ? 'bg-[#c45620] text-[#fff6e5]'
+                    : 'text-[#d8c6aa] hover:text-[#f5ebd9]'
+                }`}
+              >
+                <Flag className="h-4 w-4" />
+                RACE
+              </button>
+            </div>
 
             <button
               type="button"
-              onClick={handleStart}
-              className="mt-7 min-h-[54px] min-w-[210px] rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-10 py-3 font-display text-3xl font-black tracking-[0.08em] text-[#fff6e5] shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-transform hover:bg-[#d66227] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f2be68]"
+              onClick={() => handleStart()}
+              className="mt-4 min-h-[54px] min-w-[210px] rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-10 py-3 font-display text-3xl font-black tracking-[0.08em] text-[#fff6e5] shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-transform hover:bg-[#d66227] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f2be68]"
             >
-              PLAY
+              {hud.mode === 'race' ? 'START RACE' : 'PLAY'}
             </button>
 
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm font-semibold text-[#e6d6bc]/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm font-semibold text-[#e6d6bc]/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
               <span className="tabular-nums">
                 Best {hud.highScore.toLocaleString()}
               </span>
               <span aria-hidden="true">&middot;</span>
               <span>Side/Rear Hits 2x</span>
               <span aria-hidden="true">&middot;</span>
-              <span>{isTouchDevice ? 'Slide Steering + Touch Pedals' : 'WASD / Arrows · Space Ram'}</span>
+              <span>{isTouchDevice ? 'Landscape Recommended' : 'WASD / Arrows · Space Ram'}</span>
             </div>
           </div>
         </div>
@@ -358,14 +468,14 @@ export default function App() {
                 hud.phase === 'victory' ? 'text-[#f0bc54]' : 'text-[#e0563a]'
               }`}
             >
-              {hud.phase === 'victory' ? 'ARENA CLEARED' : 'WRECKED'}
+              {endTitle}
             </h2>
             <p className="mt-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#cbb697]">
-              Wave {hud.wave}
+              {hud.mode === 'race' ? `Race Time ${formatTime(hud.raceTime)}` : `Wave ${hud.wave}`}
               {hud.isNewBest && (
                 <>
                   {' '}
-                  &middot; <span className="text-[#f0bc54]">New High Score</span>
+                  &middot; <span className="text-[#f0bc54]">New Best</span>
                 </>
               )}
             </p>
@@ -390,7 +500,7 @@ export default function App() {
               </div>
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#bda98c]">
-                  Wrecks
+                  KOs
                 </div>
                 <div className="font-display tabular-nums text-2xl font-bold leading-tight text-[#efe3cd]">
                   {hud.kills}
@@ -407,20 +517,20 @@ export default function App() {
             </div>
 
             <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
-              {hud.phase === 'victory' && (
+              {hud.phase === 'victory' && hud.mode === 'derby' && (
                 <button
                   type="button"
                   onClick={handleNextWave}
-                  className="flex min-h-[48px] flex-1 items-center justify-center rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-5 font-display text-2xl font-black tracking-wide text-[#fff6e5] transition-transform hover:bg-[#d66227] active:scale-95"
+                  className="flex min-h-[48px] flex-1 items-center justify-center rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-4 font-display text-2xl font-black tracking-wide text-[#fff6e5] transition-transform hover:bg-[#d66227] active:scale-95"
                 >
                   NEXT WAVE
                 </button>
               )}
               <button
                 type="button"
-                onClick={handleStart}
-                className={`flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg border px-5 font-display text-2xl font-black tracking-wide transition-transform active:scale-95 ${
-                  hud.phase === 'victory'
+                onClick={() => handleStart()}
+                className={`flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg border px-4 font-display text-2xl font-black tracking-wide transition-transform active:scale-95 ${
+                  hud.phase === 'victory' && hud.mode === 'derby'
                     ? 'border-[#8a6f50] bg-[#36291e] text-[#f3e6cf] hover:bg-[#443426]'
                     : 'border-2 border-[#f2be68] bg-[#c45620] text-[#fff6e5] hover:bg-[#d66227]'
                 }`}
@@ -429,6 +539,13 @@ export default function App() {
                 PLAY AGAIN
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => handleStart(hud.mode === 'race' ? 'derby' : 'race')}
+              className="mt-2.5 w-full rounded-lg py-2 text-xs font-semibold uppercase tracking-wider text-[#d8c6aa] hover:text-[#f5ebd9]"
+            >
+              Switch to {hud.mode === 'race' ? 'Derby Mode' : 'Race Mode'}
+            </button>
           </div>
         </div>
       )}

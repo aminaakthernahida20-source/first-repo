@@ -68,6 +68,7 @@ jobs:
           rm -rf android
           npx cap add android
           npx cap sync android
+          node -e "const fs=require('fs');const p='android/app/src/main/AndroidManifest.xml';let xml=fs.readFileSync(p,'utf8');if(!xml.includes('android:screenOrientation')){xml=xml.replace('<activity','<activity android:screenOrientation=\"sensorLandscape\"');fs.writeFileSync(p,xml);}"
           printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
 
       - name: Build debug APK

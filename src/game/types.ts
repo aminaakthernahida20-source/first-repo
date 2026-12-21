@@ -1,5 +1,7 @@
 export type GamePhase = 'title' | 'playing' | 'victory' | 'gameover';
 
+export type GameMode = 'derby' | 'race';
+
 export type PowerUpType = 'repair' | 'bumper' | 'nitro';
 
 export interface InputState {
@@ -14,6 +16,7 @@ export interface InputState {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  mode: GameMode;
   hp: number;
   maxHp: number;
   turbo: number;
@@ -34,6 +37,13 @@ export interface HudSnapshot {
   damageDealt: number;
   speedMph: number;
   muted: boolean;
+  // Race fields
+  lap: number;
+  totalLaps: number;
+  position: number;
+  totalRacers: number;
+  raceTime: number;
+  finishReason: 'ko_all' | 'finished_first' | 'finished_other' | 'wrecked' | null;
 }
 
 export interface CarLivery {
@@ -99,6 +109,14 @@ export interface Car {
   aiAggression: number;
   aiDriftBias: number;
   waveBoost: number;
+  // Race fields
+  lap: number;
+  trackProgress: number; // 0..1 around loop
+  passedHalfway: boolean;
+  finishedRace: boolean;
+  raceFinishTime: number;
+  aiLaneOffset: number;
+  aiLaneTimer: number;
   // Wreck visual
   wreckAngle: number;
   wreckFireTime: number;
