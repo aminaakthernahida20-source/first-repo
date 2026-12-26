@@ -55,6 +55,7 @@ export default function App() {
   const engineRef = useRef<DriftWreckEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [isTouchDevice, setIsTouchDevice] = useState(false);
+  const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
     const checkTouch = () => {
@@ -230,8 +231,11 @@ export default function App() {
         type="button"
         onClick={handleToggleMute}
         aria-label={hud.muted ? 'Unmute sound' : 'Mute sound'}
-        className="fixed top-2.5 right-2.5 z-40 flex h-11 w-11 items-center justify-center rounded-lg border border-[#786147]/70 bg-[#211912]/80 text-[#efe3cd] transition-colors hover:bg-[#31251b] active:scale-95"
-        style={{ top: 'max(10px, env(safe-area-inset-top))' }}
+        className="fixed z-40 flex h-11 w-11 items-center justify-center rounded-lg border border-[#786147]/70 bg-[#211912]/80 text-[#efe3cd] transition-colors hover:bg-[#31251b] active:scale-95"
+        style={{
+          top: 'max(10px, env(safe-area-inset-top))',
+          right: 'max(12px, env(safe-area-inset-right))',
+        }}
       >
         {hud.muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
       </button>
@@ -239,8 +243,12 @@ export default function App() {
       {/* ACTIVE PLAY HUD */}
       {hud.phase === 'playing' && (
         <header
-          className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-2 px-3 pr-14 sm:px-5 sm:pr-16"
-          style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
+          className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-2 px-3 sm:px-5"
+          style={{
+            paddingTop: 'max(10px, env(safe-area-inset-top))',
+            paddingLeft: 'max(12px, env(safe-area-inset-left))',
+            paddingRight: 'max(64px, calc(env(safe-area-inset-right) + 54px))',
+          }}
         >
           {/* Left: HP & Turbo/Ram gauges */}
           <div className="flex flex-col gap-1.5 rounded-lg border border-[#6e5841]/65 bg-[#1e1711]/78 px-2.5 py-1.5 sm:px-3 sm:py-2 min-w-[144px] sm:min-w-[196px]">
@@ -407,21 +415,30 @@ export default function App() {
 
       {/* TITLE OVERLAY over live AI demolition or race demo */}
       {hud.phase === 'title' && (
-        <div className="fixed inset-0 z-30 flex flex-col items-center justify-center bg-gradient-to-b from-[#21170e]/50 via-[#1d140c]/42 to-[#1c130b]/74 px-6 text-center">
+        <div className="fixed inset-0 z-30 flex flex-col items-center justify-center overflow-y-auto bg-gradient-to-b from-[#21170e]/50 via-[#1d140c]/42 to-[#1c130b]/74 px-6 py-3 text-center">
           <div className="flex max-w-xl flex-col items-center">
-            <h1 className="font-display text-[clamp(3.3rem,10.5vw,6.6rem)] font-black leading-[0.86] tracking-[0.02em] text-[#f5ebd9] drop-shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
+            {!logoError ? (
+              <img
+                src="./icon-512.png"
+                alt="DRIFT & WRECK emblem"
+                referrerPolicy="no-referrer"
+                onError={() => setLogoError(true)}
+                className="mb-3 h-24 w-24 sm:h-28 sm:w-28 [@media(max-height:500px)]:mb-1.5 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14 rounded-2xl object-cover shadow-[0_10px_28px_rgba(0,0,0,0.65)] ring-1 ring-[#8a6f50]/45"
+              />
+            ) : null}
+            <h1 className="font-display text-[clamp(3.1rem,9.5vw,6.4rem)] [@media(max-height:500px)]:text-[clamp(2.5rem,7.5vw,3.8rem)] font-black leading-[0.88] tracking-[0.02em] text-[#f5ebd9] drop-shadow-[0_6px_18px_rgba(0,0,0,0.75)]">
               DRIFT <span className="text-[#e2832e]">&amp;</span> WRECK
             </h1>
-            <p className="mt-2.5 text-xs sm:text-sm font-semibold tracking-[0.16em] uppercase text-[#e7d6ba] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+            <p className="mt-2 [@media(max-height:500px)]:mt-1 text-xs sm:text-sm [@media(max-height:500px)]:text-[11px] font-semibold tracking-[0.16em] uppercase text-[#e7d6ba] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
               {hud.mode === 'race' ? 'Wide Runway Combat Racing' : 'Dirt Arena Demolition Derby'}
             </p>
 
             {/* Clean interactive mode selector */}
-            <div className="mt-5 flex items-center gap-1 rounded-xl border border-[#8a6f50]/70 bg-[#1e1711]/82 p-1 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
+            <div className="mt-5 [@media(max-height:500px)]:mt-2.5 flex items-center gap-1 rounded-xl border border-[#8a6f50]/70 bg-[#1e1711]/82 p-1 shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
               <button
                 type="button"
                 onClick={() => handleSelectMode('derby')}
-                className={`min-h-[42px] rounded-lg px-5 font-display text-xl font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
+                className={`min-h-[42px] [@media(max-height:500px)]:min-h-[36px] rounded-lg px-5 font-display text-xl [@media(max-height:500px)]:text-lg font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
                   hud.mode === 'derby'
                     ? 'bg-[#c45620] text-[#fff6e5]'
                     : 'text-[#d8c6aa] hover:text-[#f5ebd9]'
@@ -432,7 +449,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleSelectMode('race')}
-                className={`flex min-h-[42px] items-center gap-1.5 rounded-lg px-5 font-display text-xl font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex min-h-[42px] [@media(max-height:500px)]:min-h-[36px] items-center gap-1.5 rounded-lg px-5 font-display text-xl [@media(max-height:500px)]:text-lg font-extrabold tracking-wider transition-colors whitespace-nowrap shrink-0 ${
                   hud.mode === 'race'
                     ? 'bg-[#c45620] text-[#fff6e5]'
                     : 'text-[#d8c6aa] hover:text-[#f5ebd9]'
@@ -446,19 +463,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleStart()}
-              className="mt-4 min-h-[54px] min-w-[210px] rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-10 py-3 font-display text-3xl font-black tracking-[0.08em] text-[#fff6e5] shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-transform hover:bg-[#d66227] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f2be68]"
+              className="mt-4 [@media(max-height:500px)]:mt-2.5 min-h-[54px] [@media(max-height:500px)]:min-h-[44px] min-w-[210px] rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-10 py-3 [@media(max-height:500px)]:py-2 font-display text-3xl [@media(max-height:500px)]:text-2xl font-black tracking-[0.08em] text-[#fff6e5] shadow-[0_8px_24px_rgba(0,0,0,0.5)] transition-transform hover:bg-[#d66227] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f2be68]"
             >
               {hud.mode === 'race' ? 'START RACE' : 'PLAY'}
             </button>
 
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm font-semibold text-[#e6d6bc]/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+            <div className="mt-4 [@media(max-height:500px)]:mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm [@media(max-height:500px)]:text-[11px] font-semibold text-[#e6d6bc]/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
               <span className="tabular-nums">
                 Best {hud.highScore.toLocaleString()}
               </span>
               <span aria-hidden="true">&middot;</span>
               <span>Side/Rear Hits 2x</span>
               <span aria-hidden="true">&middot;</span>
-              <span>{isTouchDevice ? 'Landscape Recommended' : 'WASD / Arrows · Space Ram'}</span>
+              <span>{isTouchDevice ? 'Landscape Mode' : 'WASD / Arrows · Space Ram'}</span>
             </div>
           </div>
         </div>
@@ -466,16 +483,24 @@ export default function App() {
 
       {/* VICTORY / GAME OVER OVERLAY */}
       {(hud.phase === 'gameover' || hud.phase === 'victory') && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#18110b]/68 px-5 backdrop-blur-[2px]">
-          <div className="w-full max-w-sm rounded-xl border border-[#8a6f50]/75 bg-[#241b14]/94 px-6 py-6 text-center shadow-[0_18px_48px_rgba(0,0,0,0.65)]">
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center overflow-y-auto bg-[#18110b]/70 px-4 py-3 backdrop-blur-[2px]"
+          style={{
+            paddingLeft: 'max(16px, env(safe-area-inset-left))',
+            paddingRight: 'max(16px, env(safe-area-inset-right))',
+            paddingTop: 'max(12px, env(safe-area-inset-top))',
+            paddingBottom: 'max(12px, env(safe-area-inset-bottom))',
+          }}
+        >
+          <div className="w-full max-w-sm [@media(max-height:520px)]:max-w-lg max-h-[92dvh] overflow-y-auto rounded-xl border border-[#8a6f50]/75 bg-[#241b14]/94 px-5 py-5 [@media(max-height:520px)]:px-6 [@media(max-height:520px)]:py-3.5 text-center shadow-[0_18px_48px_rgba(0,0,0,0.65)]">
             <h2
-              className={`font-display text-5xl font-black leading-none tracking-wide ${
+              className={`font-display text-5xl [@media(max-height:520px)]:text-4xl font-black leading-none tracking-wide ${
                 hud.phase === 'victory' ? 'text-[#f0bc54]' : 'text-[#e0563a]'
               }`}
             >
               {endTitle}
             </h2>
-            <p className="mt-1.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#cbb697]">
+            <p className="mt-1 [@media(max-height:520px)]:mt-0.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#cbb697]">
               {hud.mode === 'race' ? `Race Time ${formatTime(hud.raceTime)}` : `Wave ${hud.wave}`}
               {hud.isNewBest && (
                 <>
@@ -485,26 +510,26 @@ export default function App() {
               )}
             </p>
 
-            <div className="mt-5 grid grid-cols-2 gap-y-3 border-y border-[#5c4835]/70 py-4 text-center">
+            <div className="mt-4 [@media(max-height:520px)]:mt-2.5 grid grid-cols-2 [@media(max-height:520px)]:grid-cols-4 gap-x-2 gap-y-2.5 border-y border-[#5c4835]/70 py-3.5 [@media(max-height:520px)]:py-2.5 text-center">
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#bda98c]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#bda98c]">
                   Score
                 </div>
-                <div className="font-display tabular-nums text-3xl font-black leading-tight text-[#f5ebd9]">
+                <div className="font-display tabular-nums text-3xl [@media(max-height:520px)]:text-2xl font-black leading-tight text-[#f5ebd9]">
                   {hud.score.toLocaleString()}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#bda98c]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#bda98c]">
                   Best
                 </div>
-                <div className="font-display tabular-nums flex items-center justify-center gap-1 text-3xl font-black leading-tight text-[#e8b458]">
-                  <Trophy className="h-5 w-5" />
+                <div className="font-display tabular-nums flex items-center justify-center gap-1 text-3xl [@media(max-height:520px)]:text-2xl font-black leading-tight text-[#e8b458]">
+                  <Trophy className="h-4 w-4 shrink-0" />
                   {hud.highScore.toLocaleString()}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#bda98c]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#bda98c]">
                   KOs
                 </div>
                 <div className="font-display tabular-nums text-2xl font-bold leading-tight text-[#efe3cd]">
@@ -512,7 +537,7 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#bda98c]">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#bda98c]">
                   Max Drift
                 </div>
                 <div className="font-display tabular-nums text-2xl font-bold leading-tight text-[#efe3cd]">
@@ -521,12 +546,12 @@ export default function App() {
               </div>
             </div>
 
-            <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+            <div className="mt-4 [@media(max-height:520px)]:mt-3 flex flex-col gap-2 sm:flex-row [@media(max-height:520px)]:flex-row">
               {hud.phase === 'victory' && hud.mode === 'derby' && (
                 <button
                   type="button"
                   onClick={handleNextWave}
-                  className="flex min-h-[48px] flex-1 items-center justify-center rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-4 font-display text-2xl font-black tracking-wide text-[#fff6e5] transition-transform hover:bg-[#d66227] active:scale-95"
+                  className="flex min-h-[46px] [@media(max-height:520px)]:min-h-[42px] flex-1 items-center justify-center rounded-lg border-2 border-[#f2be68] bg-[#c45620] px-4 font-display text-2xl [@media(max-height:520px)]:text-xl font-black tracking-wide text-[#fff6e5] transition-transform hover:bg-[#d66227] active:scale-95 whitespace-nowrap"
                 >
                   NEXT WAVE
                 </button>
@@ -534,23 +559,23 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleStart()}
-                className={`flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-lg border px-4 font-display text-2xl font-black tracking-wide transition-transform active:scale-95 ${
+                className={`flex min-h-[46px] [@media(max-height:520px)]:min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border px-4 font-display text-2xl [@media(max-height:520px)]:text-xl font-black tracking-wide transition-transform active:scale-95 whitespace-nowrap ${
                   hud.phase === 'victory' && hud.mode === 'derby'
                     ? 'border-[#8a6f50] bg-[#36291e] text-[#f3e6cf] hover:bg-[#443426]'
                     : 'border-2 border-[#f2be68] bg-[#c45620] text-[#fff6e5] hover:bg-[#d66227]'
                 }`}
               >
-                <RotateCcw className="h-5 w-5" />
+                <RotateCcw className="h-4 w-4 shrink-0" />
                 PLAY AGAIN
               </button>
+              <button
+                type="button"
+                onClick={() => handleStart(hud.mode === 'race' ? 'derby' : 'race')}
+                className="flex min-h-[42px] flex-1 items-center justify-center rounded-lg border border-[#705840]/80 bg-[#30241a] px-4 text-xs font-bold uppercase tracking-wider text-[#e5d4b7] transition-colors hover:bg-[#3f2f22] active:scale-95 whitespace-nowrap"
+              >
+                {hud.mode === 'race' ? 'Play Derby' : 'Play Race'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => handleStart(hud.mode === 'race' ? 'derby' : 'race')}
-              className="mt-2.5 w-full rounded-lg py-2 text-xs font-semibold uppercase tracking-wider text-[#d8c6aa] hover:text-[#f5ebd9]"
-            >
-              Switch to {hud.mode === 'race' ? 'Derby Mode' : 'Race Mode'}
-            </button>
           </div>
         </div>
       )}

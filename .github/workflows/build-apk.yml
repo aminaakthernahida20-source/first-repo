@@ -69,6 +69,23 @@ jobs:
           npx cap add android
           npx cap sync android
           node -e "const fs=require('fs');const p='android/app/src/main/AndroidManifest.xml';let xml=fs.readFileSync(p,'utf8');if(!xml.includes('android:screenOrientation')){xml=xml.replace('<activity','<activity android:screenOrientation=\"sensorLandscape\"');fs.writeFileSync(p,xml);}"
+          if [ -f public/icon-512.png ]; then
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick >/dev/null
+            fi
+            for spec in "mipmap-mdpi:48:108" "mipmap-hdpi:72:162" "mipmap-xhdpi:96:216" "mipmap-xxhdpi:144:324" "mipmap-xxxhdpi:192:432"; do
+              IFS=":" read -r dir iconSize fgSize <<< "$spec"
+              out="android/app/src/main/res/$dir"
+              mkdir -p "$out"
+              convert public/icon-512.png -resize "${iconSize}x${iconSize}" -strip "$out/ic_launcher.png"
+              convert public/icon-512.png -resize "${iconSize}x${iconSize}" -strip "$out/ic_launcher_round.png"
+              inner=$((fgSize * 72 / 100))
+              convert public/icon-512.png -resize "${inner}x${inner}" -gravity center -background "#2b2118" -extent "${fgSize}x${fgSize}" -strip "$out/ic_launcher_foreground.png"
+            done
+            if [ -f android/app/src/main/res/values/ic_launcher_background.xml ]; then
+              node -e "const fs=require('fs');const p='android/app/src/main/res/values/ic_launcher_background.xml';fs.writeFileSync(p,'<?xml version=\"1.0\" encoding=\"utf-8\"?><resources><color name=\"ic_launcher_background\">#2b2118</color></resources>');"
+            fi
+          fi
           printf "sdk.dir=%s\n" "$ANDROID_HOME" > android/local.properties
 
       - name: Build debug APK
